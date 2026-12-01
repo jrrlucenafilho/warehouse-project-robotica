@@ -75,6 +75,47 @@
     <xacro:box_inertia mass="8.0" x="${chassis_length}" y="${chassis_width}" z="${chassis_height}"/>
   </link>
 
+  <!-- ==================== bumper / contact sensor ==================== -->
+  <link name="bumper">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.44 0.40 0.16"/></geometry>
+      <material name="bumper_yellow"><color rgba="0.95 0.75 0.05 1.0"/></material>
+    </visual>
+    <collision name="bumper_collision">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.44 0.40 0.16"/></geometry>
+    </collision>
+    <inertial>
+      <mass value="0.20"/>
+      <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.006" iyz="0" izz="0.009"/>
+    </inertial>
+  </link>
+  <joint name="bumper_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="bumper"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <gazebo reference="bumper_joint">
+    <preserveFixedJoint>true</preserveFixedJoint>
+  </gazebo>
+  <gazebo reference="bumper">
+    <sensor type="contact" name="bumper_sensor">
+      <always_on>true</always_on>
+      <update_rate>60.0</update_rate>
+      <contact>
+        <collision>bumper_collision</collision>
+      </contact>
+      <plugin name="bumper_plugin" filename="libgazebo_ros_bumper.so">
+        <ros>
+          <namespace>/</namespace>
+          <remapping>bumper_states:=bumper</remapping>
+        </ros>
+        <frame_name>base_link</frame_name>
+      </plugin>
+    </sensor>
+  </gazebo>
+
   <!-- ==================== wheels ==================== -->
   <link name="left_wheel">
     <visual>

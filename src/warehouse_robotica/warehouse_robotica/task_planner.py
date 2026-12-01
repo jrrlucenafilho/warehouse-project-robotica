@@ -26,6 +26,7 @@ from typing import Dict, List, Optional
 import py_trees
 import rclpy
 from action_msgs.msg import GoalStatus
+from gazebo_msgs.msg import ContactsState
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import ClearEntireCostmap
@@ -201,6 +202,7 @@ class MissionContext:
         self.last_relocalize = 0.0
         self.relocalize_count = 0
         self.broad_initial_pose_sent = False
+        self.last_bump_time = 0.0
         self.last_progress_xy = None
         self.last_progress_time = 0.0
 
@@ -216,6 +218,8 @@ class MissionContext:
         self.lidar_stop_enabled = bool(node.get_parameter("lidar_stop_enabled").value)
         self.lidar_stop_distance = float(node.get_parameter("lidar_stop_distance").value)
         self.relocalize_cooldown = float(node.get_parameter("relocalize_cooldown_sec").value)
+        self.bumper_enabled = bool(node.get_parameter("bumper_enabled").value)
+        self.bumper_window = float(node.get_parameter("bumper_window_sec").value)
         self.stuck_timeout = float(node.get_parameter("stuck_timeout_sec").value)
         self.backup_time = float(node.get_parameter("backup_time_sec").value)
         self.backup_speed = float(node.get_parameter("backup_speed").value)
@@ -288,6 +292,13 @@ class MissionContext:
         self.last_progress_xy = self.robot_xy
         self.last_progress_time = time.monotonic()
 
+    def bumper_recent(self) -> bool:
+        return (
+            self.bumper_enabled
+            and self.last_bump_time > 0.0
+            and time.monotonic() - self.last_bump_time < self.bumper_window
+        )
+
     def is_stuck(self) -> bool:
         return (
             self.last_progress_time > 0.0
@@ -351,6 +362,8 @@ class TaskPlannerNode(Node):
         self.declare_parameter("lidar_stop_enabled", True)
         self.declare_parameter("lidar_stop_distance", 0.45)
         self.declare_parameter("relocalize_cooldown_sec", 8.0)
+        self.declare_parameter("bumper_enabled", True)
+        self.declare_parameter("bumper_window_sec", 2.0)
         self.declare_parameter("stuck_timeout_sec", 8.0)
         self.declare_parameter("backup_time_sec", 1.2)
         self.declare_parameter("backup_speed", -0.15)
@@ -388,17 +401,18 @@ class TaskPlannerNode(Node):
             PoseWithCovarianceStamped, "/amcl_pose", self._amcl_pose_cb, amcl_qos
         )
         self.create_subscription(LaserScan, "/scan", self._scan_cb, scan_qos)
+        self.create_subscription(ContactsState, "/bumper", self._bumper_cb, 10)
 
         self.start_client = self.create_client(Trigger, "/challenge04/start")
         self.get_mission_client = self.create_client(Trigger, "/challenge04/get_mission")
         self.get_score_client = self.create_client(Trigger, "/challenge04/get_score")
-        self.reinit_client = self.create_client(Empty, "/reinitialize_global_localization")
         self.local_clear_client = self.create_client(
             ClearEntireCostmap, "/local_costmap/clear_entirely_local_costmap"
         )
         self.global_clear_client = self.create_client(
             ClearEntireCostmap, "/global_costmap/clear_entirely_global_costmap"
         )
+        self.reinit_client = self.create_client(Empty, "/reinitialize_global_localization")
 
         self.get_logger().info(
             "Planejador iniciado (robot_name=%s, auto_start=%s)"
@@ -483,7 +497,14 @@ class TaskPlannerNode(Node):
             self.ctx.broad_initial_pose_sent = True
             # Broad initial particle cloud around HOME, then let AMCL
             # converge with the LiDAR and the station landmark resets.
-            self._publish_initial_pose(0.0, 0.0, 0.0, cov_xy=1.0, cov_yaw=0.5)
+            self._publish_initial_pose(0.0, 0.0, 0.0, cov_xy=0.5, cov_yaw=0.25)
+
+    def _bumper_cb(self, msg: ContactsState):
+        if not self.ctx.bumper_enabled or not msg.states:
+            return
+        self.ctx.last_bump_time = time.monotonic()
+        names = [state.collision1_name for state in msg.states[:2]]
+        self.get_logger().warning("[MISSAO] Impacto detectado pelo bumper: %s" % names)
 
     def _scan_cb(self, msg: LaserScan):
         if not msg.ranges or msg.angle_increment <= 0.0:
@@ -503,6 +524,18 @@ class TaskPlannerNode(Node):
         for client in (self.local_clear_client, self.global_clear_client):
             if client.service_is_ready():
                 client.call_async(ClearEntireCostmap.Request())
+
+    def reinitialize_global_localization(self) -> None:
+        if self.reinit_client.service_is_ready():
+            self.reinit_client.call_async(Empty.Request())
+            self.get_logger().warning(
+                "[MISSAO] /reinitialize_global_localization chamado apos impacto."
+            )
+        else:
+            self.get_logger().warning(
+                "[MISSAO] Servico de relocalizacao indisponivel."
+            )
+        self.clear_costmaps()
 
     def _publish_initial_pose(self, x, y, yaw, cov_xy=0.25, cov_yaw=0.10):
         msg = PoseWithCovarianceStamped()
@@ -1014,6 +1047,21 @@ class NavigateToStation(RosBehaviour):
             self._start_navigation()
             return Status.RUNNING
 
+        if ctx.bumper_recent() and self.recovering_until <= 0.0:
+            ctx.last_bump_time = 0.0
+            ctx.nav2.cancel()
+            ctx.stop_velocity()
+            self.start_time = time.monotonic()
+            self.nav_done_at = None
+            self.recovering_until = time.monotonic() + ctx.backup_time
+            self.relocalize_after_backup = True
+            ctx.reset_progress()
+            self.log(
+                "warning",
+                "[MISSAO] Bumper acionado; recuando e relocalizando globalmente."
+            )
+            return Status.RUNNING
+
         # If the robot is pinned against an obstacle, DWB keeps producing
         # zero/oscillating trajectories (the visible trembling).  Back up a
         # little, then retry the goal.
@@ -1042,6 +1090,15 @@ class NavigateToStation(RosBehaviour):
             self.start_time = time.monotonic()
             self.nav_done_at = None
             ctx.reset_progress()
+            if self.relocalize_after_backup:
+                self.relocalize_after_backup = False
+                ctx.node.reinitialize_global_localization()
+                self.restart_at = time.monotonic() + 2.0
+                self.log(
+                    "info",
+                    "Recuperacao fisica concluida; aguardando AMCL global."
+                )
+                return Status.RUNNING
             self.log("info", "Recuperacao concluida; retomando %s." % self.station)
             self._start_navigation()
             return Status.RUNNING
