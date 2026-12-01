@@ -26,14 +26,15 @@ from typing import Dict, List, Optional
 import py_trees
 import rclpy
 from action_msgs.msg import GoalStatus
-from gazebo_msgs.msg import ModelStates
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
+from nav2_msgs.srv import ClearEntireCostmap
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
-from std_srvs.srv import Trigger
+from std_srvs.srv import Empty, Trigger
 
 from warehouse_robotica.planner import (
     optimal_order,
@@ -196,7 +197,10 @@ class MissionContext:
         self.dynamic_plan_accepted = False
         self.replan_acknowledged = False
         self.plan: List[str] = []
-        self.dynamic_obstacles = {}
+        self.scan_min_front = float("inf")
+        self.last_relocalize = 0.0
+        self.relocalize_count = 0
+        self.broad_initial_pose_sent = False
         self.last_progress_xy = None
         self.last_progress_time = 0.0
 
@@ -209,8 +213,9 @@ class MissionContext:
         self.max_nav_retries = int(node.get_parameter("max_navigation_retries").value)
         self.max_plan_retries = int(node.get_parameter("max_plan_retries").value)
         self.require_nav2 = bool(node.get_parameter("require_nav2").value)
-        self.safety_enabled = bool(node.get_parameter("safety_enabled").value)
-        self.safety_radius = float(node.get_parameter("safety_radius").value)
+        self.lidar_stop_enabled = bool(node.get_parameter("lidar_stop_enabled").value)
+        self.lidar_stop_distance = float(node.get_parameter("lidar_stop_distance").value)
+        self.relocalize_cooldown = float(node.get_parameter("relocalize_cooldown_sec").value)
         self.stuck_timeout = float(node.get_parameter("stuck_timeout_sec").value)
         self.backup_time = float(node.get_parameter("backup_time_sec").value)
         self.backup_speed = float(node.get_parameter("backup_speed").value)
@@ -247,17 +252,23 @@ class MissionContext:
     def stop_velocity(self) -> None:
         self.send_velocity(0.0, 0.0)
 
-    def nearest_dynamic_distance(self) -> float:
-        if self.robot_xy is None or not self.dynamic_obstacles:
-            return float("inf")
-        x, y = self.robot_xy
-        return min(
-            math.hypot(px - x, py - y)
-            for px, py in self.dynamic_obstacles.values()
-        )
+    def lidar_obstacle_close(self) -> bool:
+        return self.lidar_stop_enabled and self.scan_min_front < self.lidar_stop_distance
 
-    def is_dynamic_obstacle_close(self) -> bool:
-        return self.safety_enabled and self.nearest_dynamic_distance() < self.safety_radius
+    def request_relocalization(self) -> bool:
+        now = time.monotonic()
+        if now - self.last_relocalize < self.relocalize_cooldown:
+            return False
+        self.last_relocalize = now
+        self.relocalize_count += 1
+        self.nav2.cancel()
+        self.stop_velocity()
+        # Never run global AMCL reinitialization here: the warehouse shelves
+        # repeat, so global localization can jump to a different aisle.  We
+        # only clear the costmaps and let the station-landmark reset (on
+        # ARRIVED) anchor AMCL.
+        self.node.clear_costmaps()
+        return True
 
     def note_progress(self) -> None:
         if self.robot_xy is None:
@@ -337,8 +348,9 @@ class TaskPlannerNode(Node):
         self.declare_parameter("require_nav2", True)
         self.declare_parameter("nav2_action", "navigate_to_pose")
         self.declare_parameter("station_yaws", "{}")
-        self.declare_parameter("safety_enabled", True)
-        self.declare_parameter("safety_radius", 1.0)
+        self.declare_parameter("lidar_stop_enabled", True)
+        self.declare_parameter("lidar_stop_distance", 0.45)
+        self.declare_parameter("relocalize_cooldown_sec", 8.0)
         self.declare_parameter("stuck_timeout_sec", 8.0)
         self.declare_parameter("backup_time_sec", 1.2)
         self.declare_parameter("backup_speed", -0.15)
@@ -355,14 +367,38 @@ class TaskPlannerNode(Node):
         )
         self.command_pub = self.create_publisher(String, "/challenge04/commands", 50)
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", 10)
+        self.initialpose_pub = self.create_publisher(
+            PoseWithCovarianceStamped, "/initialpose", 10
+        )
         self.create_subscription(String, "/challenge04/mission", self._mission_cb, latched)
         self.create_subscription(String, "/challenge04/events", self._event_cb, 100)
         self.create_subscription(String, "/challenge04/score", self._score_cb, 10)
-        self.create_subscription(ModelStates, "/gazebo/model_states", self._model_states_cb, 10)
+        scan_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+        )
+        amcl_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=10,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(
+            PoseWithCovarianceStamped, "/amcl_pose", self._amcl_pose_cb, amcl_qos
+        )
+        self.create_subscription(LaserScan, "/scan", self._scan_cb, scan_qos)
 
         self.start_client = self.create_client(Trigger, "/challenge04/start")
         self.get_mission_client = self.create_client(Trigger, "/challenge04/get_mission")
         self.get_score_client = self.create_client(Trigger, "/challenge04/get_score")
+        self.reinit_client = self.create_client(Empty, "/reinitialize_global_localization")
+        self.local_clear_client = self.create_client(
+            ClearEntireCostmap, "/local_costmap/clear_entirely_local_costmap"
+        )
+        self.global_clear_client = self.create_client(
+            ClearEntireCostmap, "/global_costmap/clear_entirely_global_costmap"
+        )
 
         self.get_logger().info(
             "Planejador iniciado (robot_name=%s, auto_start=%s)"
@@ -400,10 +436,14 @@ class TaskPlannerNode(Node):
         if name == "STARTED":
             self.ctx.started = True
         elif name == "ARRIVED":
+            station = event.get("station")
             self.get_logger().info(
                 "[MISSAO] Evento ARRIVED do avaliador: estacao=%s distancia=%.2f m"
-                % (event.get("station"), float(event.get("distance_m", 0.0)))
+                % (station, float(event.get("distance_m", 0.0)))
             )
+            # The robot is confirmed at a known landmark.  Resetting AMCL to
+            # the station center prevents shelf-row aliasing after a cart push.
+            self._reset_amcl_to_station(station)
         elif name == "TASK_COMPLETED":
             task_id = event.get("task_id")
             if task_id:
@@ -434,21 +474,69 @@ class TaskPlannerNode(Node):
         except Exception:
             return
 
-    def _model_states_cb(self, msg: ModelStates):
-        try:
-            index = msg.name.index(self.robot_name)
-        except ValueError:
-            self.ctx.robot_xy = None
-            return
-        pose = msg.pose[index]
+    def _amcl_pose_cb(self, msg: PoseWithCovarianceStamped):
+        pose = msg.pose.pose
         self.ctx.robot_xy = (float(pose.position.x), float(pose.position.y))
         self.ctx.robot_yaw = _quaternion_to_yaw(pose.orientation)
-        self.ctx.dynamic_obstacles = {
-            name: (float(p.position.x), float(p.position.y))
-            for name, p in zip(msg.name, msg.pose)
-            if name.startswith("challenge04_dynamic_")
-        }
         self.ctx.note_progress()
+        if not self.ctx.broad_initial_pose_sent:
+            self.ctx.broad_initial_pose_sent = True
+            # Broad initial particle cloud around HOME, then let AMCL
+            # converge with the LiDAR and the station landmark resets.
+            self._publish_initial_pose(0.0, 0.0, 0.0, cov_xy=1.0, cov_yaw=0.5)
+
+    def _scan_cb(self, msg: LaserScan):
+        if not msg.ranges or msg.angle_increment <= 0.0:
+            return
+        half = int(math.radians(60.0) / msg.angle_increment)
+        center = int((0.0 - msg.angle_min) / msg.angle_increment)
+        lo = max(0, center - half)
+        hi = min(len(msg.ranges), center + half + 1)
+        best = float("inf")
+        for value in msg.ranges[lo:hi]:
+            if math.isfinite(value) and value >= msg.range_min:
+                best = min(best, value)
+        self.ctx.scan_min_front = best
+
+    def clear_costmaps(self) -> None:
+        self.get_logger().warning("[MISSAO] Limpando os costmaps locais/globais.")
+        for client in (self.local_clear_client, self.global_clear_client):
+            if client.service_is_ready():
+                client.call_async(ClearEntireCostmap.Request())
+
+    def _publish_initial_pose(self, x, y, yaw, cov_xy=0.25, cov_yaw=0.10):
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id = "map"
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.pose.pose.position.x = float(x)
+        msg.pose.pose.position.y = float(y)
+        qx, qy, qz, qw = _yaw_to_quaternion(yaw)
+        msg.pose.pose.orientation.x = qx
+        msg.pose.pose.orientation.y = qy
+        msg.pose.pose.orientation.z = qz
+        msg.pose.pose.orientation.w = qw
+        msg.pose.covariance[0] = float(cov_xy)
+        msg.pose.covariance[7] = float(cov_xy)
+        msg.pose.covariance[35] = float(cov_yaw)
+        self.initialpose_pub.publish(msg)
+
+    def _reset_amcl_to_station(self, station_name):
+        if not station_name or not self.ctx.mission:
+            return
+        station = (self.ctx.mission.get("stations") or {}).get(station_name)
+        if station is None:
+            return
+        self._publish_initial_pose(
+            float(station["x"]),
+            float(station["y"]),
+            self.ctx.station_yaw(station_name),
+            cov_xy=0.25,
+            cov_yaw=0.10,
+        )
+        self.get_logger().info(
+            "[MISSAO] AMCL reset para a estacao %s (%.2f, %.2f)."
+            % (station_name, float(station["x"]), float(station["y"]))
+        )
 
     # ------------------------------------------------------------------
     # Helpers used by the tree
@@ -513,6 +601,19 @@ class WaitForSystem(RosBehaviour):
 
     def update(self):
         ctx = self.ctx
+        now = time.monotonic()
+        if now - getattr(self, "last_diag", 0.0) > 2.0:
+            self.last_diag = now
+            self.log(
+                "info",
+                "[DIAG] mission=%s pose=%s start_srv=%s mission_srv=%s"
+                % (
+                    ctx.mission is not None,
+                    ctx.robot_xy is not None,
+                    ctx.node.start_client.service_is_ready(),
+                    ctx.node.get_mission_client.service_is_ready(),
+                ),
+            )
         if ctx.mission is None:
             return Status.RUNNING
         if ctx.robot_xy is None:
@@ -819,6 +920,8 @@ class NavigateToStation(RosBehaviour):
         self.paused = False
         self.pause_started = 0.0
         self.recovering_until = 0.0
+        self.restart_at = 0.0
+        self.spin_until = 0.0
         self.timeout_recoveries = 0
 
     def initialise(self):
@@ -830,6 +933,8 @@ class NavigateToStation(RosBehaviour):
         self.paused = False
         self.pause_started = 0.0
         self.recovering_until = 0.0
+        self.restart_at = 0.0
+        self.spin_until = 0.0
         self.timeout_recoveries = 0
         ctx.reset_progress()
         mission = ctx.mission or {}
@@ -861,10 +966,18 @@ class NavigateToStation(RosBehaviour):
         if time.monotonic() < self.next_retry_at:
             return True
         self.retries += 1
-        self.next_retry_at = time.monotonic() + 1.0
-        self.log("warning", "Retentando navegacao para %s (%d).", self.station, self.retries)
+        now = time.monotonic()
+        self.next_retry_at = now + 2.0
+        self.restart_at = now + 2.0
+        self.spin_until = now + 1.5
+        self.start_time = now
+        self.log(
+            "warning",
+            "Retentando navegacao para %s (%d) com giro de relocalizacao."
+            % (self.station, self.retries),
+        )
         self.ctx.nav2.cancel()
-        self._start_navigation()
+        self.ctx.request_relocalization()
         return True
 
     def update(self):
@@ -893,22 +1006,6 @@ class NavigateToStation(RosBehaviour):
             ctx.stop_velocity()
             return Status.SUCCESS
 
-        # Safety supervisor: the evaluator's carts are kinematic and can push
-        # the robot into shelves.  Stop before entering their corridor and
-        # resume as soon as they are far enough away.
-        if ctx.is_dynamic_obstacle_close():
-            if not self.paused:
-                ctx.nav2.cancel()
-                ctx.stop_velocity()
-                self.paused = True
-                self.pause_started = time.monotonic()
-                self.log(
-                    "warning",
-                    "Obstaculo dinamico a %.2f m de %s; aguardando passagem."
-                    % (ctx.nearest_dynamic_distance(), self.station),
-                )
-            return Status.RUNNING
-
         if self.paused:
             self.paused = False
             self.start_time += time.monotonic() - self.pause_started
@@ -920,6 +1017,22 @@ class NavigateToStation(RosBehaviour):
         # If the robot is pinned against an obstacle, DWB keeps producing
         # zero/oscillating trajectories (the visible trembling).  Back up a
         # little, then retry the goal.
+        if self.spin_until > 0.0:
+            if time.monotonic() < self.spin_until:
+                ctx.send_velocity(0.0, 0.8)
+                return Status.RUNNING
+            ctx.stop_velocity()
+            self.spin_until = 0.0
+
+        if self.restart_at > 0.0:
+            if time.monotonic() < self.restart_at:
+                return Status.RUNNING
+            self.restart_at = 0.0
+            self.start_time = time.monotonic()
+            self.nav_done_at = None
+            self._start_navigation()
+            return Status.RUNNING
+
         if self.recovering_until > 0.0:
             if time.monotonic() < self.recovering_until:
                 ctx.send_velocity(ctx.backup_speed, 0.0)
@@ -940,6 +1053,7 @@ class NavigateToStation(RosBehaviour):
                 % self.station,
             )
             ctx.nav2.cancel()
+            ctx.request_relocalization()
             self.recovering_until = time.monotonic() + ctx.backup_time
             ctx.send_velocity(ctx.backup_speed, 0.0)
             ctx.reset_progress()
@@ -982,6 +1096,7 @@ class NavigateToStation(RosBehaviour):
                     % self.station,
                 )
                 ctx.nav2.cancel()
+                ctx.request_relocalization()
                 self.recovering_until = time.monotonic() + ctx.backup_time
                 ctx.send_velocity(ctx.backup_speed, 0.0)
                 ctx.reset_progress()
