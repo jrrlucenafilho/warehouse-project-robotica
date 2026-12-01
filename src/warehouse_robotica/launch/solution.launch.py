@@ -170,6 +170,9 @@ def generate_launch_description():
             DeclareLaunchArgument("arrival_tolerance", default_value="0.65"),
             DeclareLaunchArgument("max_time_sec", default_value="600.0"),
             DeclareLaunchArgument("dynamic_event_delay_sec", default_value="45.0"),
+            # Gazebo and RViz start together, with no sequential delay between
+            # the two interfaces.
+            rviz,
             arena,
             # Gazebo needs a few seconds before /spawn_entity exists; the spawn
             # node waits for the service anyway, so a short delay is enough.
@@ -181,6 +184,5 @@ def generate_launch_description():
             # failure that leaves RViz empty and the mission without a pose),
             # this forces them active and publishes the known HOME pose.
             TimerAction(period=22.0, actions=[startup_supervisor]),
-            TimerAction(period=18.0, actions=[rviz]),
         ]
     )
