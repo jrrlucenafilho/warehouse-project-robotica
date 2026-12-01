@@ -196,14 +196,14 @@ source install/setup.bash
 - IMU em `/imu` na altura original. O IMU continua no robô e publicando, mas
   não dispara mais recuperação: um pico de aceleração isolado não é evidência
   confiável de colisão.
-- **Rodas sem clipping no chassi:** bitola de 0,42 m e colisão cilíndrica
+- **Rodas sem clipping no chassi:** bitola de 0,46 m e colisão cilíndrica
   alinhada ao eixo da roda. O chassi visível tem raio 0,18 m, menor que a borda
-  interna da roda (0,19 m), então as rodas não se sobrepõem ao corpo. O
-  contorno circular total do robô é dado pelas rodas (0,23 m); o Nav2 planeja
-  com `robot_radius = 0.24`, alinhado ao corpo real. Um raio de planejamento
-  maior que o corpo (usávamos 0,30) cria uma faixa "letal" artificial onde o
-  robô cabe fisicamente mas o SMAC se recusa a planejar ("start in lethal
-  space"); a margem de segurança fica no controlador (`BaseObstacle.scale`).
+  interna da roda (0,21 m), então as rodas não se sobrepõem ao corpo. O
+  contorno circular total do robô é dado pelas rodas (0,25 m); o Nav2 planeja
+  com `robot_radius = 0.24`. Um raio de planejamento maior que o corpo
+  (usávamos 0,30) cria uma faixa "letal" artificial onde o robô cabe
+  fisicamente mas o SMAC se recusa a planejar ("start in lethal space"); a
+  margem de segurança fica no controlador (`BaseObstacle.scale = 0.15`).
 - Odometria por encoders (`odometry_source=0`), corrigida pelo AMCL.
 
 ### 4.2 Nav2 (`config/nav2_params.yaml`)
