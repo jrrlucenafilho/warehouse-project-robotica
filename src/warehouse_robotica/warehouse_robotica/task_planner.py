@@ -342,9 +342,9 @@ class MissionContext:
         self.odom_xy = None
         self.odom_yaw = 0.0
         self.odom_offset_ref = None
-        # Last confirmed landmark (start, ARRIVED station, or validated
-        # recovery).  Used to reject global-localization hypotheses that jump
-        # to a different (symmetric) shelf row.
+        # Last confirmed landmark (start or a validated recovery).  Used to
+        # reject global-localization hypotheses that jump to a different
+        # (symmetric) shelf row.  Evaluator events never set it.
         self.anchor_xy = None
         self.anchor_yaw = 0.0
         self.anchor_odom_xy = None
@@ -633,8 +633,8 @@ class MissionContext:
         self.stop_velocity()
         # Never run global AMCL reinitialization here: the warehouse shelves
         # repeat, so global localization can jump to a different aisle.  We
-        # only clear the costmaps and let the station-landmark reset (on
-        # ARRIVED) anchor AMCL.
+        # only clear the costmaps and let the LiDAR scan matching recover the
+        # pose.
         self.node.clear_costmaps()
         return True
 
@@ -1504,9 +1504,9 @@ class TaskPlannerNode(Node):
                 "[MISSAO] Evento ARRIVED do avaliador: estacao=%s distancia=%.2f m"
                 % (station, float(event.get("distance_m", 0.0)))
             )
-            # The robot is confirmed at a known landmark.  Resetting AMCL to
-            # the station center prevents shelf-row aliasing after a cart push.
-            self._reset_amcl_to_station(station)
+            # ARRIVED is used only to confirm the task, never to reset or
+            # correct the pose: it is derived from the Gazebo ground truth and
+            # navigation must stay LiDAR/odometry-based.
         elif name == "TASK_COMPLETED":
             task_id = event.get("task_id")
             if task_id:
@@ -1622,7 +1622,7 @@ class TaskPlannerNode(Node):
             self.ctx.recovery_locked_until = now + 4.0
             # The robot is spawned in HOME, so this is the only place where the
             # initial pose is known a priori.  Everything after it is anchored
-            # by evaluator ARRIVED events or validated recoveries.
+            # by validated recoveries / scan matching only.
             self.ctx.anchor_xy = (0.0, 0.0)
             self.ctx.anchor_yaw = 0.0
             self.ctx.anchor_odom_xy = self.ctx.odom_xy or (0.0, 0.0)
@@ -1878,43 +1878,6 @@ class TaskPlannerNode(Node):
         msg.pose.covariance[7] = float(cov_xy)
         msg.pose.covariance[35] = float(cov_yaw)
         self.initialpose_pub.publish(msg)
-
-    def _reset_amcl_to_station(self, station_name):
-        if not station_name or not self.ctx.mission:
-            return
-        station = (self.ctx.mission.get("stations") or {}).get(station_name)
-        if station is None:
-            return
-        now = time.monotonic()
-        # The evaluator only emits ARRIVED inside a 0.65 m radius, so this is a
-        # trustworthy landmark.  Anchor both AMCL and the odometry reference
-        # here; the served MCL pose stays where it is until it converges.
-        self.ctx.anchor_xy = (float(station["x"]), float(station["y"]))
-        self.ctx.anchor_yaw = self.ctx.robot_yaw
-        self.ctx.anchor_odom_xy = self.ctx.odom_xy
-        self.ctx.anchor_odom_yaw = self.ctx.odom_yaw
-        if self.ctx.odom_xy is not None:
-            self.ctx.odom_offset_ref = (
-                self.ctx.anchor_xy[0] - self.ctx.odom_xy[0],
-                self.ctx.anchor_xy[1] - self.ctx.odom_xy[1],
-            )
-        # AMCL needs several updates to settle after a landmark reset, and the
-        # resulting correction is intentional.  Suppress jump detection long
-        # enough for the filter to converge so the reset is not mistaken for a
-        # localisation failure.
-        self.ctx.suppress_amcl_jump_until = now + 6.0
-        self.ctx.recovery_locked_until = now + 2.0
-        self._publish_initial_pose(
-            float(station["x"]),
-            float(station["y"]),
-            self.ctx.robot_yaw,
-            cov_xy=0.25,
-            cov_yaw=0.10,
-        )
-        self.get_logger().info(
-            "[MISSAO] AMCL reset para a estacao %s (%.2f, %.2f)."
-            % (station_name, float(station["x"]), float(station["y"]))
-        )
 
     # ------------------------------------------------------------------
     # Helpers used by the tree

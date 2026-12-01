@@ -232,6 +232,9 @@ source install/setup.bash
 - **Execução:** cada tarefa é uma subárvore
   `NavigateToStation -> CompleteTask`. A chegada é confirmada pelo evento
   `ARRIVED` do avaliador (pose real no Gazebo), não pela pose do AMCL.
+  O `ARRIVED` é usado **somente** para concluir a tarefa: ele não reinicializa
+  o AMCL nem move a âncora de pose, porque é derivado da verdade do Gazebo. A
+  navegação continua baseada apenas em LiDAR, odometria e mapa.
 - **Segurança:** nenhuma navegação é enviada para estação bloqueada depois do
   evento dinâmico; o goal do Nav2 é cancelado imediatamente.
 - **Desvio ativo de obstáculos dinâmicos (LiDAR):** o histórico do menor
