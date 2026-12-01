@@ -11,11 +11,12 @@ O repositório contém:
   diferencial, a configuração do Nav2 e o planejador de tarefas baseado em
   árvore de comportamentos.
 
-> **Resultado da última execução:** **29,43/30** (tempo 113,5 s), com 7/7
+> **Resultado da última execução:** **29,61/30** (tempo 77,1 s), com 7/7
 > tarefas concluídas, plano inicial e dinâmico válidos, `replan_ack`
 > reconhecido e nenhuma tentativa de navegar para `PACK_A` bloqueada.
-> A única perda foi temporal (2,43/3), porque a execução levou 113,5 s dos
-> 600 s disponíveis. Detalhes na seção [Pontuação](#8-pontuação-e-vídeo).
+> A única perda foi temporal (2,61/3). O supervisor preditivo de obstáculos
+> reduziu o tempo em relação à primeira versão (113,5 s → 77,1 s).
+> Detalhes na seção [Pontuação](#8-pontuação-e-vídeo).
 
 ---
 
@@ -205,11 +206,13 @@ source install/setup.bash
   `ARRIVED` do avaliador (pose real no Gazebo), não pela pose do AMCL.
 - **Segurança:** nenhuma navegação é enviada para estação bloqueada depois do
   evento dinâmico; o goal do Nav2 é cancelado imediatamente.
-- **Supervisor de obstáculos dinâmicos:** quando um carrinho/tambor chega a
-  menos de 1,0 m, o goal do Nav2 é cancelado e o robô espera a passagem antes
-  de retomar. Isso evita que o obstáculo cinemático empurre o robô contra uma
-  estante (o que travava o DWB e causava a trepidação). Se o robô ficar sem
-  progresso por 8 s, ele recua 1,2 s e tenta novamente.
+- **Supervisor preditivo de obstáculos dinâmicos:** o robô usa a posição e a
+  velocidade publicadas em `/challenge04/dynamic_obstacles/state` e a sua
+  própria velocidade para prever a aproximação máxima nos próximos 2,5 s.
+  Ele só para se a colisão prevista ficar dentro de 0,95 m (há também um raio
+  imediato de 0,65 m). Um carrinho que está perto mas se afastando não bloqueia
+  mais o robô. Se ficar 8 s sem progresso, recua 1,2 s e tenta novamente. Isso
+  evita tanto a trepidação do DWB quanto o empurrão contra estantes.
 
 ### 4.4 Árvore de comportamentos
 
@@ -294,9 +297,10 @@ Observações:
 - O plano inicial é submetido **antes** do Nav2 terminar de ativar. Assim os 8
   pontos de planejamento ficam garantidos mesmo se a pilha de navegação demorar.
 - A rota inicial ótima a partir da pose de partida (`0, -0.8`) foi de
-  **14,79 m**; o plano dinâmico, refeito da pose do evento, ficou em **8,58 m**.
-- Execução validada em 01/12/2026: **29,43/30** em 113,47 s. A perda de
-  0,57 ponto é apenas a parcela temporal (2,43/3).
+  **14,79 m**; o plano dinâmico, refeito da pose do evento, ficou em cerca de
+  **10 m** (varia com a pose exata no instante do evento).
+- Execução validada em 01/12/2026: **29,61/30** em 77,07 s. A perda de
+  0,39 ponto é apenas a parcela temporal (2,61/3).
 
 ---
 
@@ -332,7 +336,7 @@ ros2 launch warehouse_robotica solution.launch.py
 ros2 service call /challenge04/get_score std_srvs/srv/Trigger "{}"
 ```
 
-Resultado: **29,43/30**, 7/7 tarefas, 113,47 s, sem tentativa de navegar para
+Resultado: **29,61/30**, 7/7 tarefas, 77,07 s, sem tentativa de navegar para
 `PACK_A` após o evento dinâmico.
 
 ---
@@ -344,12 +348,18 @@ Resultado: **29,43/30**, 7/7 tarefas, 113,47 s, sem tentativa de navegar para
 | Item | Valor |
 |---|---|
 | Data da execução | 01/12/2026 |
-| Pontuação final (`/challenge04/get_score`) | **29,43 / 30** |
+| Pontuação final (`/challenge04/get_score`) | **29,61 / 30** (no instante do término) |
 | Link do vídeo | _a preencher após a gravação_ |
-| Tempo de execução | 113,47 s |
+| Tempo de execução | 77,07 s |
 | Tarefas concluídas | 7/7 (T1–T7) |
 | Plano inicial / dinâmico | válidos (ratio 1,000) |
 | `blocked_navigation_attempt` | `false` |
+
+> O valor de **29,61** é o registrado pelo planejador no instante em que a
+> árvore termina. Se você chamar `/challenge04/get_score` alguns segundos
+> depois, o avaliador continua contando o tempo e mostra um valor um pouco
+> menor (bug 04, documentado na seção 9). Para o relatório, use o valor do
+> término.
 
 Roteiro sugerido para o vídeo (3–5 min):
 
