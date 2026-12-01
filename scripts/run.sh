@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Launch the full demonstration from any directory.
-set -euo pipefail
+set -eo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WS="$ROOT"
@@ -17,6 +17,9 @@ fi
 # resolve consistently no matter where the script was called from.
 cd "$WS"
 
+# ROS setup scripts reference variables that may be unset (e.g. COLCON_TRACE),
+# so nounset (-u) must be off while sourcing.
+set +u
 # shellcheck disable=SC1090
 source "$WS/install/setup.bash"
 exec ros2 launch warehouse_robotica solution.launch.py "$@"
