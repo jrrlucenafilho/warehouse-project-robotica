@@ -23,8 +23,8 @@ entre os integrantes e demonstração ao vivo.
 
 | Critério | Pontos | Implementação | Evidência |
 |---|---:|---|---|
-| Planejamento e dependências | 8 | Held-Karp com precedências; plano cobre todas as pendentes | `planner.py::optimal_order`; `SubmitInitialPlan` |
-| Eficiência de sequência | 5 | rota euclidiana mínima; ratio 1,0 | `planner.py`; teste `test_route_ratio_of_optimal_plan_is_one` |
+| Planejamento e dependências | 8 | vizinho mais próximo com precedências; plano cobre todas as pendentes | `planner.py::nearest_order`; `SubmitInitialPlan` |
+| Eficiência de sequência | 5 | heurística do vizinho mais próximo; Held-Karp disponível em `planning_strategy:=optimal` | `planner.py`; testes `test_nearest_order_starts_at_closest_ready_task` |
 | Execução das operações | 8 | 7/7 tarefas; PICK antes de DELIVER; chegada validada | `ExecuteTasks`, `NavigateToStation`, `CompleteTask` |
 | Replanejamento dinâmico | 6 | missão fresca, novo plano, `replan_ack`, sem navegar para `PACK_A` | `SubmitDynamicPlan`; checagem `blocked_stations` |
 | Eficiência temporal | 3 | rota curta, 0,5 m/s, plano submetido cedo | `nav2_params.yaml`; `WaitForSystem`/`SubmitInitialPlan` |
@@ -33,8 +33,9 @@ entre os integrantes e demonstração ao vivo.
 
 1. **Planejamento:** `ros2 topic echo /challenge04/events` mostra
    `PLAN_ACCEPTED` com `coverage=1.0` e `dependency_ratio=1.0`.
-2. **Eficiência:** o log do planejador mostra `Plano inicial otimo` e o
-   `route_efficiency_ratio` do evento é 1,0.
+2. **Eficiência:** o log do planejador mostra `Plano inicial (nearest)` e o
+   `route_efficiency_ratio` do evento. Com `planning_strategy:=optimal` o
+   planejador mostra `Plano inicial (optimal)` e o ratio é 1,0.
 3. **Execução:** `TASK_COMPLETED` para T1..T7; `get_score` mostra
    `operation_execution=8.0`.
 4. **Dinâmico:** mostrar `DYNAMIC_CHANGE`, o log do novo plano,

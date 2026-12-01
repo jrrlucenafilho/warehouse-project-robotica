@@ -15,7 +15,7 @@ Documento de apoio para a apresentação e para a manutenção do código.
 ┌───────────────────────────────┐        ┌─────────────────────────────────┐
 │ Nav2                          │        │ Avaliador original              │
 │  map_server + AMCL            │        │  /challenge04/mission (latched) │
-│  planner_server (NavFn)       │        │  /challenge04/events            │
+│  planner_server (SMAC 2D)     │        │  /challenge04/events            │
 │  controller_server (DWB)      │        │  /challenge04/commands          │
 │  bt_navigator + recoveries    │        │  /challenge04/{start,get_score} │
 └───────────────┬───────────────┘        └───────────────┬─────────────────┘
@@ -23,7 +23,7 @@ Documento de apoio para a apresentação e para a manutenção do código.
                 ▼                                        ▼
 ┌──────────────────────────────────────────────────────────────────────────┐
 │ warehouse_robotica/task_planner (py_trees)                               │
-│  • Held-Karp com precedências                                            │
+│  • vizinho mais próximo com precedências (Held-Karp opcional)          │
 │  • submit_plan / replan_ack                                              │
 │  • subárvore por tarefa: NavigateToStation → CompleteTask                │
 └──────────────────────────────────────────────────────────────────────────┘
@@ -54,7 +54,7 @@ map ──(AMCL)──> odom ──(diff_drive/Gazebo)──> base_footprint ─
 | `spawn_warehouse_robot` | `gazebo_ros` | cria o modelo `student_robot` |
 | `map_server` | `nav2_map_server` | carrega `maps/005/map.yaml` |
 | `amcl` | `nav2_amcl` | localização probabilística |
-| `planner_server` | `nav2_planner` | NavFn/A* |
+| `planner_server` | `nav2_planner` | SMAC 2D (A*) |
 | `controller_server` | `nav2_controller` | DWB |
 | `bt_navigator` | `nav2_bt_navigator` | árvore de navegação do Nav2 |
 | `behavior_server` | `nav2_behaviors` | recuperações (spin, back-up, wait) |
@@ -66,20 +66,28 @@ map ──(AMCL)──> odom ──(diff_drive/Gazebo)──> base_footprint ─
 O avaliador compara a rota submetida com a menor rota que respeita as
 precedências, partindo da pose real do robô no instante da submissão.
 
-`warehouse_robotica/planner.py` resolve exatamente esse problema:
+O padrão é a heurística do **vizinho mais próximo**: a cada passo escolhe a
+tarefa liberada cuja estação está mais perto da posição atual. Ela respeita as
+precedências e evita o traçado "passa pela estação próxima e vai até a mais
+longe" que o plano euclidiano mínimo produz. Para demonstrar o ótimo exato,
+use `planning_strategy:=optimal`.
+
+`warehouse_robotica/planner.py` contém as duas estratégias:
 
 1. Filtra as tarefas pendentes (`tasks - completed_tasks`).
 2. Restringe as dependências às tarefas pendentes (dependências já concluídas não
    impõem ordem).
-3. Executa Held-Karp sobre subconjuntos:
+3. `nearest_order` (padrão): a cada passo escolhe a tarefa liberada mais próxima.
+4. `optimal_order` (opcional): Held-Karp sobre subconjuntos:
    - `dp[mask][last]` = menor distância para visitar `mask` e terminar em `last`;
    - uma tarefa só pode ser adicionada se todas as suas dependências estiverem
      em `mask`;
    - a distância é euclidiana entre estações, igual à métrica do avaliador.
-4. Reconstrói a ordem por backtracking.
+5. Reconstrói a ordem (backtracking no caso Held-Karp).
 
-Complexidade: `O(2^n · n²)`, com `n ≤ 7` (no máximo 128 × 49 estados). É
-instantâneo e devolve a rota de ratio 1,0.
+Held-Karp tem complexidade `O(2^n · n²)` com `n ≤ 7` e devolve a rota de ratio
+1,0; o vizinho mais próximo devolve uma rota um pouco mais longa (ratio ~0,92
+no plano inicial), porém com um traçado mais intuitivo.
 
 ## 5. Árvore de comportamentos
 

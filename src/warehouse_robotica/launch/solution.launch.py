@@ -25,6 +25,7 @@ from launch.actions import (
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.actions import Node
 
 
@@ -127,6 +128,28 @@ def generate_launch_description():
         condition=IfCondition(show_rviz),
     )
 
+    startup_supervisor = Node(
+        package="warehouse_robotica",
+        executable="startup_supervisor",
+        name="startup_supervisor",
+        output="screen",
+        parameters=[
+            {
+                "use_sim_time": sim_time,
+                "timeout_sec": 90.0,
+                "startup_x": ParameterValue(
+                    LaunchConfiguration("x"), value_type=float
+                ),
+                "startup_y": ParameterValue(
+                    LaunchConfiguration("y"), value_type=float
+                ),
+                "startup_yaw": ParameterValue(
+                    LaunchConfiguration("yaw"), value_type=float
+                ),
+            }
+        ],
+    )
+
     return LaunchDescription(
         [
             DeclareLaunchArgument("robot_name", default_value="student_robot"),
@@ -153,6 +176,11 @@ def generate_launch_description():
             TimerAction(period=3.0, actions=[robot]),
             TimerAction(period=12.0, actions=[nav2]),
             TimerAction(period=16.0, actions=[planner]),
+            # Runs after Nav2 has had a chance to configure itself.  If the
+            # lifecycle manager stalls on map_server/amcl (a known intermittent
+            # failure that leaves RViz empty and the mission without a pose),
+            # this forces them active and publishes the known HOME pose.
+            TimerAction(period=22.0, actions=[startup_supervisor]),
             TimerAction(period=18.0, actions=[rviz]),
         ]
     )

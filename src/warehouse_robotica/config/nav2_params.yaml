@@ -28,8 +28,11 @@ amcl:
     odom_frame_id: odom
     pf_err: 0.05
     pf_z: 0.99
-    recovery_alpha_fast: 0.1
-    recovery_alpha_slow: 0.001
+    # Random particle injection is disabled: on repeated shelf rows it makes
+    # AMCL jump to a wrong (rotated) hypothesis.  Pose recovery is handled by
+    # the scan matcher and an explicit /reinitialize_global_localization.
+    recovery_alpha_fast: 0.0
+    recovery_alpha_slow: 0.0
     resample_interval: 1
     robot_model_type: nav2_amcl::DifferentialMotionModel
     save_pose_rate: 0.5
@@ -189,8 +192,8 @@ local_costmap:
       robot_base_frame: base_footprint
       use_sim_time: true
       rolling_window: true
-      width: 4
-      height: 4
+      width: 6
+      height: 6
       resolution: 0.05
       robot_radius: 0.30
       plugins: ["voxel_layer", "inflation_layer"]
@@ -214,9 +217,9 @@ local_costmap:
           clearing: true
           marking: true
           data_type: LaserScan
-          raytrace_max_range: 3.5
+          raytrace_max_range: 4.5
           raytrace_min_range: 0.0
-          obstacle_max_range: 3.0
+          obstacle_max_range: 4.0
           obstacle_min_range: 0.0
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer
@@ -277,11 +280,19 @@ planner_server:
     expected_planner_frequency: 20.0
     use_sim_time: true
     planner_plugins: ["GridBased"]
+    # SMAC 2D handles narrow aisles and inflated passages better than NavFn,
+    # which kept failing ("legal potential was found") between the shelf rows.
     GridBased:
-      plugin: nav2_navfn_planner/NavfnPlanner
-      tolerance: 0.5
-      use_astar: true
+      plugin: nav2_smac_planner/SmacPlanner2D
+      tolerance: 0.25
+      downsample_costmap: false
+      downsampling_factor: 1
       allow_unknown: true
+      max_iterations: 1000000
+      max_on_approach_iterations: 1000
+      terminal_checking_interval: 5000
+      use_final_approach_orientation: true
+      smooth: true
 
 smoother_server:
   ros__parameters:

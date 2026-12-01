@@ -28,7 +28,6 @@ import numpy as np
 import py_trees
 import rclpy
 from action_msgs.msg import GoalStatus
-from gazebo_msgs.msg import ContactsState
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import ClearEntireCostmap
@@ -46,6 +45,7 @@ except ImportError:  # pragma: no cover - fallback below
     distance_transform_edt = None
 
 from warehouse_robotica.planner import (
+    choose_order,
     optimal_order,
     pending_tasks,
     route_ratio,
@@ -109,6 +109,89 @@ def _bfs_distance(obstacle: np.ndarray) -> np.ndarray:
                 distance[ny, nx] = nd
                 queue.append((ny, nx))
     return distance
+
+
+def _ray_hits_occupied(
+    grid: np.ndarray,
+    origin_x: float,
+    origin_y: float,
+    resolution: float,
+    start_x: float,
+    start_y: float,
+    direction_x: float,
+    direction_y: float,
+    min_distance: float,
+    max_distance: float,
+) -> bool:
+    """True when the ray enters an occupied map cell in the distance range.
+
+    Uses an Amanatides-Woo grid traversal so every cell along the ray is
+    visited exactly once.  Unlike a distance-field proximity test, this only
+    reports a real cell crossing, so a beam that merely passes near a shelf is
+    not mistaken for one that goes through it.
+    """
+    if max_distance <= min_distance:
+        return False
+    height, width = grid.shape
+    ix = int(math.floor((start_x - origin_x) / resolution))
+    iy = int(math.floor((start_y - origin_y) / resolution))
+    if ix < 0 or iy < 0 or ix >= width or iy >= height:
+        return False
+
+    if abs(direction_x) < 1e-9:
+        step_x = 0
+        t_max_x = float("inf")
+        t_delta_x = float("inf")
+    else:
+        step_x = 1 if direction_x > 0.0 else -1
+        t_delta_x = resolution / abs(direction_x)
+        boundary_x = (ix + (1 if step_x > 0 else 0)) * resolution + origin_x
+        t_max_x = (boundary_x - start_x) / direction_x
+        if t_max_x <= 0.0:
+            t_max_x += t_delta_x
+
+    if abs(direction_y) < 1e-9:
+        step_y = 0
+        t_max_y = float("inf")
+        t_delta_y = float("inf")
+    else:
+        step_y = 1 if direction_y > 0.0 else -1
+        t_delta_y = resolution / abs(direction_y)
+        boundary_y = (iy + (1 if step_y > 0 else 0)) * resolution + origin_y
+        t_max_y = (boundary_y - start_y) / direction_y
+        if t_max_y <= 0.0:
+            t_max_y += t_delta_y
+
+    t = 0.0
+    # Advance to the first cell at/after ``min_distance`` (robot footprint).
+    while t < min_distance:
+        if t_max_x < t_max_y:
+            ix += step_x
+            t = t_max_x
+            t_max_x += t_delta_x
+        else:
+            iy += step_y
+            t = t_max_y
+            t_max_y += t_delta_y
+        if ix < 0 or iy < 0 or ix >= width or iy >= height:
+            return False
+        if t > max_distance:
+            return False
+
+    while t <= max_distance:
+        if grid[iy, ix] >= 65:
+            return True
+        if t_max_x < t_max_y:
+            ix += step_x
+            t = t_max_x
+            t_max_x += t_delta_x
+        else:
+            iy += step_y
+            t = t_max_y
+            t_max_y += t_delta_y
+        if ix < 0 or iy < 0 or ix >= width or iy >= height:
+            return False
+    return False
 
 
 class Nav2Bridge:
@@ -236,12 +319,18 @@ class MissionContext:
         self.replan_acknowledged = False
         self.plan: List[str] = []
         self.scan_min_front = float("inf")
+        self.scan_min_all = float("inf")
+        self.scan_history = deque()
+        self.odom_speed = 0.0
+        self.odom_yaw_rate = 0.0
+        self.odom_speed_ref = None
+        self.no_pause_until = 0.0
+        self.last_approach = (0.0, 0.0, 0.0, 0.0)
+        self.last_dodge = (0.0, 0.0, 0.0)
+        self.last_course_correct = 0.0
         self.last_relocalize = 0.0
         self.relocalize_count = 0
         self.broad_initial_pose_sent = False
-        self.last_bump_time = 0.0
-        self.bump_cooldown_until = 0.0
-        self.impact_armed_until = 0.0
         # Odometry is only used as a relative motion reference.  It never
         # replaces the LiDAR/map pose; it only tells us when AMCL and the
         # wheels disagree by more than physically plausible.
@@ -262,10 +351,16 @@ class MissionContext:
         self.map_height = 0
         self.map_grid = None
         self.map_obstacle_distance = None
+        self.map_distance_grad_x = None
+        self.map_distance_grad_y = None
         self.scan_match_ratio = None
+        self.scan_through_ratio = None
         self.scan_match_checked_at = 0.0
         self.scan_match_last_log = 0.0
         self.scan_mismatch_count = 0
+        self._scan_metrics_cache = None
+        self._scan_metrics_cache_key = None
+        self._scan_metrics_cache_time = 0.0
         self.last_scan = None
         self.amcl_cov_xy = None
         self.amcl_cov_yaw = None
@@ -296,6 +391,7 @@ class MissionContext:
         self.scan_match_enabled = bool(
             node.get_parameter("scan_match_enabled").value
         )
+        self.scan_match_mode = str(node.get_parameter("scan_match_mode").value)
         self.scan_match_period = float(
             node.get_parameter("scan_match_period_sec").value
         )
@@ -304,6 +400,24 @@ class MissionContext:
         )
         self.scan_match_valid_threshold = float(
             node.get_parameter("scan_match_valid_threshold").value
+        )
+        self.scan_wall_mismatch_threshold = float(
+            node.get_parameter("scan_wall_mismatch_threshold").value
+        )
+        self.scan_wall_soft_threshold = float(
+            node.get_parameter("scan_wall_soft_threshold").value
+        )
+        self.scan_collapse_ratio = float(
+            node.get_parameter("scan_collapse_ratio").value
+        )
+        self.scan_wall_valid_threshold = float(
+            node.get_parameter("scan_wall_valid_threshold").value
+        )
+        self.scan_match_valid_floor = float(
+            node.get_parameter("scan_match_valid_floor").value
+        )
+        self.scan_min_inliers = int(
+            node.get_parameter("scan_min_inliers").value
         )
         self.scan_match_max_distance = float(
             node.get_parameter("scan_match_max_distance_m").value
@@ -330,13 +444,18 @@ class MissionContext:
         self.max_nav_retries = int(node.get_parameter("max_navigation_retries").value)
         self.max_plan_retries = int(node.get_parameter("max_plan_retries").value)
         self.require_nav2 = bool(node.get_parameter("require_nav2").value)
+        self.planning_strategy = str(
+            node.get_parameter("planning_strategy").value
+        )
         self.lidar_stop_enabled = bool(node.get_parameter("lidar_stop_enabled").value)
         self.lidar_stop_distance = float(node.get_parameter("lidar_stop_distance").value)
+        self.approach_detect_range = float(
+            node.get_parameter("approach_detect_range_m").value
+        )
+        self.dodge_time = float(node.get_parameter("dodge_time_sec").value)
+        self.dodge_speed = float(node.get_parameter("dodge_speed").value)
+        self.dodge_turn_rate = float(node.get_parameter("dodge_turn_rate").value)
         self.relocalize_cooldown = float(node.get_parameter("relocalize_cooldown_sec").value)
-        self.bumper_enabled = bool(node.get_parameter("bumper_enabled").value)
-        self.bumper_window = float(node.get_parameter("bumper_window_sec").value)
-        self.imu_bump_enabled = bool(node.get_parameter("imu_bump_enabled").value)
-        self.imu_bump_accel = float(node.get_parameter("imu_bump_accel").value)
         self.stuck_timeout = float(node.get_parameter("stuck_timeout_sec").value)
         self.backup_time = float(node.get_parameter("backup_time_sec").value)
         self.backup_speed = float(node.get_parameter("backup_speed").value)
@@ -347,6 +466,27 @@ class MissionContext:
             node.get_parameter("recovery_position_tolerance_m").value
         )
         self.recovery_lock = float(node.get_parameter("recovery_lock_sec").value)
+        self.pose_search_radius = float(
+            node.get_parameter("pose_search_radius_m").value
+        )
+        self.pose_search_step = float(
+            node.get_parameter("pose_search_step_m").value
+        )
+        self.pose_search_yaw = float(
+            node.get_parameter("pose_search_yaw_rad").value
+        )
+        self.pose_search_yaw_step = float(
+            node.get_parameter("pose_search_yaw_step_rad").value
+        )
+        self.pose_search_min_score = float(
+            node.get_parameter("pose_search_min_score").value
+        )
+        self.course_correct_min_m = float(
+            node.get_parameter("course_correct_min_m").value
+        )
+        self.course_correct_min_yaw = float(
+            node.get_parameter("course_correct_min_yaw_rad").value
+        )
         self.max_recovery_attempts = int(
             node.get_parameter("max_recovery_attempts").value
         )
@@ -389,6 +529,92 @@ class MissionContext:
     def lidar_obstacle_close(self) -> bool:
         return self.lidar_stop_enabled and self.scan_min_front < self.lidar_stop_distance
 
+    def obstacle_approaching(self) -> bool:
+        """True when something external is closing on the robot quickly.
+
+        Comparing the minimum LiDAR range over a short window separates a
+        moving cart (range shrinking faster than the robot could produce)
+        from a shelf the robot is simply driving towards.  Stopping early
+        keeps the robot out of the cart's path instead of being pushed and
+        possibly tipped over.
+        """
+        if not self.lidar_stop_enabled or len(self.scan_history) < 4:
+            return False
+        if time.monotonic() < self.no_pause_until:
+            return False
+        # Rotating in place sweeps the scan past shelves, which looks like a
+        # very fast "approach" even though nothing is moving.  Only trust the
+        # detector while the robot is driving roughly straight.
+        if abs(self.odom_yaw_rate) > 0.4:
+            return False
+        now, current = self.scan_history[-1]
+        # Below ~0.45 m the reading is a static shelf the robot is already
+        # against; noise there must not be read as an approaching object.
+        if (
+            not math.isfinite(current)
+            or current < 0.45
+            or current > self.approach_detect_range
+        ):
+            return False
+        reference = None
+        reference_time = None
+        for stamp, value in self.scan_history:
+            if now - stamp <= 0.7:
+                reference = value
+                reference_time = stamp
+                break
+        if reference is None or not math.isfinite(reference):
+            return False
+        span = max(0.15, now - reference_time)
+        closing_speed = (current - reference) / span
+        own_speed = max(0.0, self.odom_speed)
+        self.last_approach = (current, closing_speed, own_speed, self.odom_yaw_rate)
+        if reference - current < 0.25:
+            return False
+        return closing_speed < -(own_speed + 0.35)
+
+    def dodge_command(self):
+        """Velocity command that steers *around* the nearest obstacle.
+
+        The LiDAR is the only source of truth.  The robot compares the free
+        space on its left and right and arcs forward through the wider gap,
+        then hands control back to Nav2.  It only reverses when both sides are
+        blocked, which keeps the behaviour as a real detour instead of a stop.
+        """
+        msg = self.last_scan
+        if msg is None or not msg.ranges:
+            return None
+        size = len(msg.ranges)
+        increment = msg.angle_increment
+        if increment <= 0.0:
+            return None
+
+        def sector_min(center_deg, half_deg=25.0):
+            center = int((math.radians(center_deg) - msg.angle_min) / increment)
+            half = int(math.radians(half_deg) / increment)
+            low = max(0, center - half)
+            high = min(size, center + half + 1)
+            best = float("inf")
+            for value in msg.ranges[low:high]:
+                if math.isfinite(value) and value >= msg.range_min:
+                    if value < best:
+                        best = value
+            return best
+
+        forward = sector_min(0.0)
+        left = sector_min(75.0)
+        right = sector_min(-75.0)
+        self.last_dodge = (forward, left, right)
+        if left >= right and left >= 0.50:
+            return (self.dodge_speed, self.dodge_turn_rate)
+        if right >= 0.50:
+            return (self.dodge_speed, -self.dodge_turn_rate)
+        if forward >= 0.50:
+            # Both sides tight but ahead is free: keep going straight.
+            return (self.dodge_speed, 0.0)
+        # Boxed in: back away from the obstacle.
+        return (-self.dodge_speed, 0.0)
+
     def request_relocalization(self) -> bool:
         now = time.monotonic()
         if now - self.last_relocalize < self.relocalize_cooldown:
@@ -421,13 +647,6 @@ class MissionContext:
     def reset_progress(self) -> None:
         self.last_progress_xy = self.robot_xy
         self.last_progress_time = time.monotonic()
-
-    def bumper_recent(self) -> bool:
-        return (
-            self.bumper_enabled
-            and self.last_bump_time > 0.0
-            and time.monotonic() - self.last_bump_time < self.bumper_window
-        )
 
     def is_stuck(self) -> bool:
         return (
@@ -496,14 +715,223 @@ class MissionContext:
             self.robot_xy[1] - predicted[1],
         )
 
-    def scan_map_metrics(self, msg, pose=None):
-        """Return ``(ratio, inliers, inside, total)`` for a pose.
+    def local_pose_search(self, msg, center_pose):
+        """Best scan/map alignment within a small window around ``center_pose``.
 
-        ``ratio`` is the fraction of beams that end near a mapped obstacle.
-        Beams leaving the mapped area are ignored.  ``None`` means there is
-        not enough usable data to judge.  ``pose`` is ``(x, y, yaw)`` and
-        defaults to the current AMCL pose; passing a candidate pose lets us
-        test a hypothesis before publishing it.
+        After a cart shove the wheel encoders skid, so the dead-reckoned pose
+        is only approximately right and AMCL global localisation is ambiguous
+        in the repeated shelf rows.  Searching the immediate neighbourhood is
+        both cheaper and safer than a global search: the robot cannot have
+        moved more than a couple of metres during a push, and staying near the
+        prediction removes the aliasing that a global search suffers from.
+
+        Returns ``(pose, score)`` or ``None``.  ``score`` is the fraction of
+        beams whose endpoint lands on a mapped obstacle.
+        """
+        if msg is None or self.map_obstacle_distance is None:
+            return None
+        x0, y0, yaw0 = center_pose
+        height, width = self.map_obstacle_distance.shape
+        origin_x, origin_y = self.map_origin
+        resolution = self.map_resolution
+        ranges = np.asarray(msg.ranges, dtype=np.float32)
+        if ranges.size == 0:
+            return None
+        stride = max(1, ranges.size // 180)
+        index = np.arange(0, ranges.size, stride)
+        values = ranges[index]
+        max_range = min(float(msg.range_max), self.scan_match_range)
+        keep = (
+            np.isfinite(values)
+            & (values >= float(msg.range_min) + 0.02)
+            & (values <= max_range)
+        )
+        index = index[keep]
+        values = values[keep]
+        if index.size < 40:
+            return None
+        angles = msg.angle_min + index * msg.angle_increment
+        local_x = values * np.cos(angles)
+        local_y = values * np.sin(angles)
+
+        radius = self.pose_search_radius
+        step = self.pose_search_step
+        yaw_span = self.pose_search_yaw
+        yaw_step = self.pose_search_yaw_step
+        best_pose = None
+        best_score = -1.0
+        offsets = np.arange(-radius, radius + 1e-6, step)
+        yaws = np.arange(-yaw_span, yaw_span + 1e-6, yaw_step)
+        for dx in offsets:
+            for dy in offsets:
+                for dyaw in yaws:
+                    yaw = yaw0 + float(dyaw)
+                    c, s = math.cos(yaw), math.sin(yaw)
+                    mx = x0 + dx + c * local_x - s * local_y
+                    my = y0 + dy + s * local_x + c * local_y
+                    ix = ((mx - origin_x) / resolution).astype(np.int32)
+                    iy = ((my - origin_y) / resolution).astype(np.int32)
+                    valid = (
+                        (ix >= 0) & (iy >= 0) & (ix < width) & (iy < height)
+                    )
+                    inside = int(valid.sum())
+                    if inside < 40:
+                        continue
+                    distance = self.map_obstacle_distance[iy[valid], ix[valid]]
+                    score = float(
+                        (distance <= self.scan_match_max_distance).sum()
+                    ) / float(inside)
+                    # Small penalty for moving away from the prediction, so
+                    # equally good alignments stay close to odometry.
+                    score -= 0.02 * math.hypot(float(dx), float(dy))
+                    if score > best_score:
+                        best_score = score
+                        best_pose = (x0 + float(dx), y0 + float(dy), yaw)
+        if best_pose is None:
+            return None
+        return best_pose, best_score
+
+    def refine_pose(self, msg, initial_pose, iterations=12, max_points=220):
+        """Scan matching by Gauss-Newton on the obstacle distance field.
+
+        This is the SLAM-style course correction: every scan endpoint is
+        pulled towards the nearest mapped obstacle, so a pose that is a few
+        decimetres or radians off after a push snaps back onto the map without
+        a particle filter and without a 360 sweep.  Points far from the map
+        (carts, free space, max-range beams) are down-weighted so dynamic
+        obstacles do not drag the estimate.
+
+        Returns ``(pose, score)`` or ``None``.
+        """
+        if msg is None or self.map_obstacle_distance is None:
+            return None
+        distance = self.map_obstacle_distance
+        grad_x = self.map_distance_grad_x
+        grad_y = self.map_distance_grad_y
+        if grad_x is None or grad_y is None:
+            return None
+        height, width = distance.shape
+        origin_x, origin_y = self.map_origin
+        resolution = self.map_resolution
+        x, y, yaw = initial_pose
+
+        ranges = np.asarray(msg.ranges, dtype=np.float32)
+        if ranges.size == 0:
+            return None
+        stride = max(1, ranges.size // max_points)
+        index = np.arange(0, ranges.size, stride)
+        values = ranges[index]
+        max_range = min(float(msg.range_max), self.scan_match_range)
+        keep = (
+            np.isfinite(values)
+            & (values >= float(msg.range_min) + 0.02)
+            & (values <= max_range)
+        )
+        index = index[keep]
+        values = values[keep]
+        if index.size < 40:
+            return None
+        angles = msg.angle_min + index * msg.angle_increment
+        local_x = values * np.cos(angles)
+        local_y = values * np.sin(angles)
+
+        def project(px, py, pyaw):
+            c, s = math.cos(pyaw), math.sin(pyaw)
+            mx = px + c * local_x - s * local_y
+            my = py + s * local_x + c * local_y
+            ix = ((mx - origin_x) / resolution).astype(np.int32)
+            iy = ((my - origin_y) / resolution).astype(np.int32)
+            valid = (ix >= 0) & (iy >= 0) & (ix < width) & (iy < height)
+            return mx, my, ix, iy, valid
+
+        for _ in range(iterations):
+            mx, my, ix, iy, valid = project(x, y, yaw)
+            if int(valid.sum()) < 40:
+                break
+            d = distance[iy[valid], ix[valid]].astype(np.float32)
+            gx = grad_x[iy[valid], ix[valid]]
+            gy = grad_y[iy[valid], ix[valid]]
+            rel_x = mx[valid] - x
+            rel_y = my[valid] - y
+            # Only endpoints that already sit on mapped geometry carry pose
+            # information; free-space and occluded beams are down-weighted.
+            weight = np.where(d < 0.60, 1.0 / (1.0 + d), 0.0).astype(np.float32)
+            if float(weight.sum()) < 20.0:
+                break
+            jac = np.stack(
+                [
+                    gx,
+                    gy,
+                    gx * (-rel_y) + gy * rel_x,
+                ],
+                axis=1,
+            )
+            weighted = jac * weight[:, None]
+            normal = weighted.T @ jac
+            normal += np.diag([1e-3, 1e-3, 1e-3])
+            rhs = weighted.T @ d
+            try:
+                delta = np.linalg.solve(normal, -rhs)
+            except np.linalg.LinAlgError:
+                break
+            step = float(math.hypot(delta[0], delta[1]))
+            if step > 0.20:
+                delta *= 0.20 / step
+            delta[2] = max(-0.12, min(0.12, float(delta[2])))
+            x += float(delta[0])
+            y += float(delta[1])
+            yaw += float(delta[2])
+            if abs(delta[0]) + abs(delta[1]) + abs(delta[2]) < 1e-3:
+                break
+
+        mx, my, ix, iy, valid = project(x, y, yaw)
+        if int(valid.sum()) < 40:
+            return None
+        d = distance[iy[valid], ix[valid]]
+        score = float((d <= self.scan_match_max_distance).mean())
+        return (x, y, yaw), score
+
+    def multi_start_refine(self, msg, center_pose):
+        """Best scan-matching result from several seeds near ``center_pose``.
+
+        Seeds cover the displacement a cart push can produce (up to ~1 m and
+        ~0.6 rad).  Each seed converges independently, so a symmetric shelf row
+        cannot trap every hypothesis in the same wrong minimum.
+        """
+        if center_pose is None:
+            return None
+        x, y, yaw = center_pose
+        seeds = [(x, y, yaw)]
+        for dx, dy in ((0.6, 0.0), (-0.6, 0.0), (0.0, 0.6), (0.0, -0.6)):
+            seeds.append((x + dx, y + dy, yaw))
+        for dyaw in (0.35, -0.35, 0.7, -0.7):
+            seeds.append((x, y, yaw + dyaw))
+        best = None
+        for seed in seeds:
+            if not self.map_contains(seed[0], seed[1]):
+                continue
+            refined = self.refine_pose(msg, seed)
+            if refined is None:
+                continue
+            if best is None or refined[1] > best[1]:
+                best = refined
+        return best
+
+    def scan_map_metrics(self, msg, pose=None):
+        """Return ``(ratio, inliers, inside, total, through, through_ratio)``.
+
+        ``ratio`` is the fraction of in-map beams that end near a mapped
+        obstacle.  A nearby dynamic obstacle depresses it, so it is only a
+        diagnostic in through-wall mode.
+
+        ``through`` counts beams whose ray crosses a mapped occupied cell
+        before the measured endpoint.  A moving obstacle can only make a beam
+        stop earlier (occlusion); it cannot make a beam pass through a mapped
+        wall.  ``through_ratio`` is therefore the pose-validity signal that is
+        insensitive to dynamic obstacles.  ``None`` means there is not enough
+        usable data to judge.  ``pose`` is ``(x, y, yaw)`` and defaults to the
+        current AMCL pose; passing a candidate pose lets us test a hypothesis
+        before publishing it.
         """
         if not self.scan_match_enabled or msg is None:
             return None
@@ -516,6 +944,15 @@ class MissionContext:
             yaw = self.robot_yaw
         else:
             x, y, yaw = pose
+
+        now = time.monotonic()
+        key = (id(msg), round(x, 2), round(y, 2), round(yaw, 2))
+        if (
+            key == self._scan_metrics_cache_key
+            and now - self._scan_metrics_cache_time < 0.30
+        ):
+            return self._scan_metrics_cache
+
         c = math.cos(yaw)
         s = math.sin(yaw)
         origin_x, origin_y = self.map_origin
@@ -523,10 +960,13 @@ class MissionContext:
         height, width = self.map_obstacle_distance.shape
         max_range = min(float(msg.range_max), self.scan_match_range)
         min_range = float(msg.range_min) + 0.02
+        footprint = 0.30
+        end_margin = 0.30
         total = 0
         inside = 0
         inliers = 0
-        for index in range(0, len(msg.ranges), 2):
+        through = 0
+        for index in range(0, len(msg.ranges), 3):
             r = float(msg.ranges[index])
             if not math.isfinite(r) or r < min_range or r > max_range:
                 continue
@@ -542,16 +982,93 @@ class MissionContext:
                 continue
             inside += 1
             if int(self.map_grid[iy, ix]) < 0:
-                continue
-            if float(self.map_obstacle_distance[iy, ix]) <= self.scan_match_max_distance:
+                pass
+            elif (
+                float(self.map_obstacle_distance[iy, ix])
+                <= self.scan_match_max_distance
+            ):
                 inliers += 1
+
+            # Walk the ray and look for a mapped obstacle *before* the
+            # measured hit.  The robot footprint and the 30 cm before the
+            # endpoint are excluded so a legitimate wall hit is not counted.
+            ray_end = r - end_margin
+            if ray_end <= footprint:
+                continue
+            if _ray_hits_occupied(
+                self.map_grid,
+                origin_x,
+                origin_y,
+                resolution,
+                x,
+                y,
+                (mx - x) / r,
+                (my - y) / r,
+                footprint,
+                ray_end,
+            ):
+                through += 1
+
         if inside < self.scan_match_min_beams:
             return None
-        return (
+        result = (
             inliers / float(inside),
             inliers,
             inside,
             total,
+            through,
+            through / float(inside),
+        )
+        self._scan_metrics_cache = result
+        self._scan_metrics_cache_key = key
+        self._scan_metrics_cache_time = now
+        return result
+
+    def scan_pose_ok(self, metrics) -> bool:
+        """True when the scan is consistent with the map at this pose.
+
+        In through-wall mode a dynamic obstacle may occlude many beams, so the
+        inlier ratio is only required as a weak sanity floor.  The decisive
+        test is that rays do not routinely pass through mapped geometry.
+        """
+        if metrics is None:
+            return False
+        ratio, inliers, inside, total, through, through_ratio = metrics
+        if self.scan_match_mode == "inliers":
+            return ratio >= self.scan_match_valid_threshold
+        if ratio < self.scan_collapse_ratio:
+            return False
+        if through_ratio > self.scan_wall_valid_threshold:
+            return False
+        if ratio < self.scan_match_valid_floor and inliers < self.scan_min_inliers:
+            return False
+        return True
+
+    def scan_mismatch(self, metrics) -> bool:
+        """True when the scan contradicts the static map at this pose.
+
+        A single criterion is not enough.  A nearby cart (or a pallet the
+        robot is standing next to) lowers the inlier ratio without making any
+        ray cross a wall, while a wrong particle-filter hypothesis makes many
+        rays pass through mapped geometry.  Only the combination is treated as
+        a real mismatch, so a graze against a shelf does not force a 360
+        degree relocalisation.
+        """
+        if metrics is None:
+            return False
+        ratio, inliers, inside, total, through, through_ratio = metrics
+        if self.scan_match_mode == "inliers":
+            return ratio < self.scan_match_threshold
+        # Severe collapse means the endpoints barely touch mapped geometry at
+        # all (a pushed/rotated robot); carts only depress the ratio to about
+        # 0.35-0.45, so this is a safe additional trigger.
+        if ratio < self.scan_collapse_ratio:
+            return True
+        if through_ratio >= self.scan_wall_mismatch_threshold:
+            return True
+        return (
+            through_ratio >= self.scan_wall_soft_threshold
+            and ratio < self.scan_match_threshold
         )
 
     def amcl_valid(self) -> bool:
@@ -577,10 +1094,7 @@ class MissionContext:
             if error > self.recovery_position_tolerance:
                 return False
         if self.scan_match_enabled:
-            metrics = self.scan_map_metrics(self.last_scan)
-            if metrics is None:
-                return False
-            if metrics[0] < self.scan_match_valid_threshold:
+            if not self.scan_pose_ok(self.scan_map_metrics(self.last_scan)):
                 return False
         return True
 
@@ -691,16 +1205,47 @@ class MissionContext:
         predicted = self.predicted_pose()
         candidate_ok = False
         candidate_ratio = None
+        candidate_through = None
+        candidate_pose = predicted
         if predicted is not None:
             metrics = self.scan_map_metrics(self.last_scan, predicted)
             if metrics is not None:
                 candidate_ratio = metrics[0]
+                candidate_through = metrics[5]
                 candidate_ok = (
-                    metrics[0] >= self.scan_match_valid_threshold
+                    self.scan_pose_ok(metrics)
                     and self.map_contains(predicted[0], predicted[1])
                 )
+        if not candidate_ok and predicted is not None:
+            # The push may have exceeded what the encoders saw.  Run a
+            # multi-start distance-field scan matching around the prediction;
+            # this is the SLAM-style course correction and avoids both the
+            # slow grid search and AMCL's symmetric-shelf ambiguity.
+            found = self.multi_start_refine(self.last_scan, predicted)
+            if found is not None and found[1] >= self.pose_search_min_score:
+                pose, score = found
+                if self.map_contains(pose[0], pose[1]):
+                    metrics = self.scan_map_metrics(self.last_scan, pose)
+                    if metrics is not None and self.scan_pose_ok(metrics):
+                        candidate_ok = True
+                        candidate_pose = pose
+                        candidate_ratio = metrics[0]
+                        candidate_through = metrics[5]
+                        self.node.get_logger().warning(
+                            "[MISSAO] Busca local LiDAR encontrou pose "
+                            "(%.2f, %.2f, %.2f) com %.0f%% de alinhamento "
+                            "(%.0f%% inliers, %.0f%% atraves de parede)."
+                            % (
+                                pose[0],
+                                pose[1],
+                                pose[2],
+                                100.0 * score,
+                                100.0 * candidate_ratio,
+                                100.0 * candidate_through,
+                            )
+                        )
         if candidate_ok and self.recovery_attempts < self.max_recovery_attempts:
-            px, py, pyaw = predicted
+            px, py, pyaw = candidate_pose
             self.node._publish_initial_pose(
                 px, py, pyaw, cov_xy=0.40, cov_yaw=0.20
             )
@@ -708,19 +1253,21 @@ class MissionContext:
             self.relocalize_until = now + 1.2
             self.recovery_attempts += 1
             self.node.get_logger().warning(
-                "[MISSAO] Ancora + odometria confere com o scan (%.0f%%); "
-                "revalidando a pose." % (100.0 * candidate_ratio)
+                "[MISSAO] Candidato confere com o scan "
+                "(%.0f%% inliers, %.0f%% atraves de parede); revalidando."
+                % (100.0 * candidate_ratio, 100.0 * candidate_through)
             )
             return True
         if candidate_ok:
             self.node.get_logger().warning(
-                "[MISSAO] Candidato ancora/odometria confere com o scan, mas "
+                "[MISSAO] Candidato confere com o scan, mas "
                 "AMCL nao o adotou; iniciando novo ciclo."
             )
         elif candidate_ratio is not None:
             self.node.get_logger().warning(
-                "[MISSAO] Ancora + odometria NAO confere com o scan (%.0f%%); "
-                "candidato descartado." % (100.0 * candidate_ratio)
+                "[MISSAO] Ancora + odometria NAO confere com o scan "
+                "(%.0f%% inliers, %.0f%% atraves de parede); candidato "
+                "descartado." % (100.0 * candidate_ratio, 100.0 * candidate_through)
             )
         else:
             self.node.get_logger().warning(
@@ -814,33 +1361,48 @@ class TaskPlannerNode(Node):
         self.declare_parameter("max_navigation_retries", 3)
         self.declare_parameter("max_plan_retries", 3)
         self.declare_parameter("require_nav2", True)
+        self.declare_parameter("planning_strategy", "nearest")
         self.declare_parameter("nav2_action", "navigate_to_pose")
         self.declare_parameter("station_yaws", "{}")
         self.declare_parameter("lidar_stop_enabled", True)
         self.declare_parameter("lidar_stop_distance", 0.45)
+        self.declare_parameter("approach_detect_range_m", 1.6)
+        self.declare_parameter("dodge_time_sec", 1.8)
+        self.declare_parameter("dodge_speed", 0.25)
+        self.declare_parameter("dodge_turn_rate", 0.7)
         self.declare_parameter("relocalize_cooldown_sec", 8.0)
-        self.declare_parameter("bumper_enabled", True)
-        self.declare_parameter("bumper_window_sec", 2.0)
-        self.declare_parameter("imu_bump_enabled", True)
-        self.declare_parameter("imu_bump_accel", 12.0)
         self.declare_parameter("stuck_timeout_sec", 8.0)
         self.declare_parameter("backup_time_sec", 1.2)
         self.declare_parameter("backup_speed", -0.15)
         self.declare_parameter("odom_divergence_threshold_m", 1.2)
         self.declare_parameter("recovery_position_tolerance_m", 2.0)
         self.declare_parameter("recovery_lock_sec", 10.0)
+        self.declare_parameter("pose_search_radius_m", 1.2)
+        self.declare_parameter("pose_search_step_m", 0.2)
+        self.declare_parameter("pose_search_yaw_rad", 0.5)
+        self.declare_parameter("pose_search_yaw_step_rad", 0.125)
+        self.declare_parameter("pose_search_min_score", 0.55)
+        self.declare_parameter("course_correct_min_m", 0.30)
+        self.declare_parameter("course_correct_min_yaw_rad", 0.15)
         self.declare_parameter("max_recovery_attempts", 3)
         self.declare_parameter("max_recovery_cycles", 3)
         self.declare_parameter("rescan_speed", 1.2)
         self.declare_parameter("rescan_duration_sec", 0.0)
         self.declare_parameter("rescan_min_duration_sec", 1.5)
         self.declare_parameter("scan_match_enabled", True)
+        self.declare_parameter("scan_match_mode", "through_wall")
         self.declare_parameter("scan_match_period_sec", 0.5)
         self.declare_parameter("scan_match_threshold", 0.45)
         self.declare_parameter("scan_match_valid_threshold", 0.55)
+        self.declare_parameter("scan_wall_mismatch_threshold", 0.50)
+        self.declare_parameter("scan_wall_soft_threshold", 0.30)
+        self.declare_parameter("scan_collapse_ratio", 0.20)
+        self.declare_parameter("scan_wall_valid_threshold", 0.35)
+        self.declare_parameter("scan_match_valid_floor", 0.15)
+        self.declare_parameter("scan_min_inliers", 40)
         self.declare_parameter("scan_match_max_distance_m", 0.30)
         self.declare_parameter("scan_match_min_beams", 80)
-        self.declare_parameter("scan_match_consecutive", 4)
+        self.declare_parameter("scan_match_consecutive", 6)
         self.declare_parameter("scan_match_range_m", 10.0)
 
         self.robot_name = str(self.get_parameter("robot_name").value)
@@ -876,8 +1438,8 @@ class TaskPlannerNode(Node):
             PoseWithCovarianceStamped, "/amcl_pose", self._amcl_pose_cb, amcl_qos
         )
         self.create_subscription(LaserScan, "/scan", self._scan_cb, scan_qos)
-        self.create_subscription(ContactsState, "/bumper", self._bumper_cb, 10)
         self.create_subscription(Imu, "/imu", self._imu_cb, scan_qos)
+        self._last_imu_log = 0.0
         self.create_subscription(Odometry, "/odom", self._odom_cb, 20)
         self.create_subscription(OccupancyGrid, "/map", self._map_cb, latched)
 
@@ -986,6 +1548,12 @@ class TaskPlannerNode(Node):
                 cells = _bfs_distance(obstacle)
             self.ctx.map_grid = grid
             self.ctx.map_obstacle_distance = cells * self.ctx.map_resolution
+            # Gradient of the distance field, in metres, for scan matching.
+            grad_y, grad_x = np.gradient(
+                self.ctx.map_obstacle_distance
+            )
+            self.ctx.map_distance_grad_x = grad_x.astype(np.float32)
+            self.ctx.map_distance_grad_y = grad_y.astype(np.float32)
             self.get_logger().info(
                 "Mapa recebido: %dx%d @ %.2f m; distancia ao obstaculo pronta."
                 % (
@@ -999,6 +1567,25 @@ class TaskPlannerNode(Node):
         pose = msg.pose.pose
         self.ctx.odom_xy = (float(pose.position.x), float(pose.position.y))
         self.ctx.odom_yaw = _quaternion_to_yaw(pose.orientation)
+        # The diff-drive plugin does not always fill the twist, so derive the
+        # speed from consecutive odometry positions instead.
+        now = time.monotonic()
+        if self.ctx.odom_speed_ref is not None:
+            stamp, previous, previous_yaw = self.ctx.odom_speed_ref
+            dt = now - stamp
+            if dt > 0.02:
+                travelled = math.hypot(
+                    self.ctx.odom_xy[0] - previous[0],
+                    self.ctx.odom_xy[1] - previous[1],
+                )
+                measured = travelled / dt
+                # Low-pass filter: odometry is noisy at 50 Hz.
+                self.ctx.odom_speed = 0.7 * self.ctx.odom_speed + 0.3 * measured
+                turn = _angle_difference(self.ctx.odom_yaw, previous_yaw) / dt
+                self.ctx.odom_yaw_rate = (
+                    0.7 * self.ctx.odom_yaw_rate + 0.3 * turn
+                )
+        self.ctx.odom_speed_ref = (now, self.ctx.odom_xy, self.ctx.odom_yaw)
         if (
             self.ctx.odom_offset_ref is None
             and self.ctx.robot_xy is not None
@@ -1049,11 +1636,46 @@ class TaskPlannerNode(Node):
         if now < self.ctx.recovery_locked_until:
             return
         if jump > 1.0:
+            # A jump is not automatically a failure: AMCL may have just
+            # corrected itself onto the right pose.  Accept it when the LiDAR
+            # agrees with the new pose *and* odometry does not contradict it;
+            # otherwise the particle filter landed somewhere implausible.
+            metrics = self.ctx.scan_map_metrics(self.ctx.last_scan)
+            prediction_ok = (
+                self.ctx.pose_prediction_error()
+                <= self.ctx.odom_divergence_threshold
+            )
+            if self.ctx.scan_pose_ok(metrics) and prediction_ok:
+                self.ctx.update_pose_baseline()
+                self.get_logger().info(
+                    "[MISSAO] Salto AMCL de %.2f m aceito: scan/mapa confere "
+                    "(%.0f%% inliers, %.0f%% atraves de parede)."
+                    % (
+                        jump,
+                        100.0 * (metrics[0] if metrics else 0.0),
+                        100.0 * (metrics[5] if metrics else 0.0),
+                    )
+                )
+                return
+            self.get_logger().warning(
+                "[MISSAO] Salto de %.2f m rejeitado: scan=%s, "
+                "erro_predicao=%.2f m, through=%.0f%%."
+                % (
+                    jump,
+                    "ok" if self.ctx.scan_pose_ok(metrics) else "ruim",
+                    self.ctx.pose_prediction_error(),
+                    100.0 * (metrics[5] if metrics else 0.0),
+                )
+            )
             self.ctx.request_pose_recovery(
                 "salto de %.2f m na pose AMCL" % jump, rescan=True
             )
         elif math.sqrt(self.ctx.amcl_cov_xy) > 0.90:
-            self.ctx.request_pose_recovery("covariancia AMCL alta")
+            # High covariance is only a problem when the scan confirms the
+            # pose is actually wrong; otherwise AMCL will converge by itself.
+            metrics = self.ctx.scan_map_metrics(self.ctx.last_scan)
+            if not self.ctx.scan_pose_ok(metrics):
+                self.ctx.request_pose_recovery("covariancia AMCL alta")
         elif self.ctx.pose_prediction_error() > self.ctx.odom_divergence_threshold:
             self.ctx.request_pose_recovery(
                 "divergencia AMCL/odometria de %.2f m"
@@ -1061,43 +1683,25 @@ class TaskPlannerNode(Node):
             )
 
     def _imu_cb(self, msg: Imu):
-        if not self.ctx.imu_bump_enabled:
-            return
-        a = msg.linear_acceleration
-        # Gazebo IMU linear acceleration does not include gravity here; use
-        # horizontal acceleration and a high threshold to ignore normal driving.
-        magnitude = math.hypot(a.x, a.y)
-        if magnitude < self.ctx.imu_bump_accel:
-            return
-        now = time.monotonic()
-        if now < self.ctx.impact_armed_until:
-            return
-        if now < self.ctx.bump_cooldown_until:
-            return
-        if now < self.ctx.recovery_locked_until:
-            return
-        self.ctx.bump_cooldown_until = now + 5.0
-        self.ctx.last_bump_time = now
-        self.clear_costmaps()
-        self.get_logger().warning(
-            "[MISSAO] Impacto detectado pelo IMU: %.2f m/s^2" % magnitude
-        )
+        """Keep the IMU stream alive as a diagnostic only.
 
-    def _bumper_cb(self, msg: ContactsState):
-        if not self.ctx.bumper_enabled or not msg.states:
-            return
+        The IMU is part of the robot (and can be used for future fusion), but
+        a single acceleration spike is not reliable evidence of a crash, so it
+        no longer triggers any recovery action.  Mislocalisation is detected
+        from the LiDAR against the static map.
+        """
+        a = msg.linear_acceleration
+        magnitude = math.hypot(a.x, a.y)
         now = time.monotonic()
-        if now < self.ctx.impact_armed_until:
+        if magnitude < 25.0:
             return
-        if now < self.ctx.bump_cooldown_until:
+        if now - self._last_imu_log < 5.0:
             return
-        if now < self.ctx.recovery_locked_until:
-            return
-        self.ctx.bump_cooldown_until = now + 5.0
-        self.ctx.last_bump_time = now
-        self.clear_costmaps()
-        names = [state.collision1_name for state in msg.states[:2]]
-        self.get_logger().warning("[MISSAO] Impacto detectado pelo bumper: %s" % names)
+        self._last_imu_log = now
+        self.get_logger().info(
+            "[MISSAO] IMU: aceleracao horizontal alta (%.1f m/s^2), "
+            "registrada apenas como diagnostico." % magnitude
+        )
 
     def _scan_cb(self, msg: LaserScan):
         if not msg.ranges or msg.angle_increment <= 0.0:
@@ -1111,6 +1715,16 @@ class TaskPlannerNode(Node):
             if math.isfinite(value) and value >= msg.range_min:
                 best = min(best, value)
         self.ctx.scan_min_front = best
+        all_min = float("inf")
+        for value in msg.ranges:
+            if math.isfinite(value) and value >= msg.range_min:
+                if value < all_min:
+                    all_min = value
+        now = time.monotonic()
+        self.ctx.scan_min_all = all_min
+        self.ctx.scan_history.append((now, best))
+        while self.ctx.scan_history and now - self.ctx.scan_history[0][0] > 1.2:
+            self.ctx.scan_history.popleft()
         self.ctx.last_scan = msg
         self._check_scan_map_consistency(msg)
 
@@ -1142,21 +1756,74 @@ class TaskPlannerNode(Node):
         metrics = ctx.scan_map_metrics(msg)
         if metrics is None:
             return
-        ratio, inliers, inside, total = metrics
+        ratio, inliers, inside, total, through, through_ratio = metrics
         ctx.scan_match_ratio = ratio
-        if ratio < ctx.scan_match_threshold:
+        ctx.scan_through_ratio = through_ratio
+
+        # Continuous course correction (SLAM-style): when the scan does not
+        # agree with the map, try to snap the pose onto the distance field
+        # before deciding that a full 360 recovery is needed.  A push usually
+        # leaves the robot a few decimetres/degrees off, which scan matching
+        # fixes in milliseconds.
+        if (
+            ctx.scan_match_mode != "inliers"
+            and (ratio < 0.60 or through_ratio > ctx.scan_wall_valid_threshold)
+            and ctx.robot_xy is not None
+        ):
+            refined = ctx.refine_pose(
+                msg, (ctx.robot_xy[0], ctx.robot_xy[1], ctx.robot_yaw)
+            )
+            if refined is not None:
+                pose, score = refined
+                moved = math.hypot(
+                    pose[0] - ctx.robot_xy[0], pose[1] - ctx.robot_xy[1]
+                )
+                turned = abs(
+                    _angle_difference(pose[2], ctx.robot_yaw)
+                )
+                improved = score >= max(0.55, ratio + 0.08)
+                # Only intervene for a real push.  Publishing tiny yaw
+                # corrections at 2 Hz fights the particle filter and makes the
+                # AMCL yaw oscillate, which restarts navigation near stations.
+                significant = (
+                    moved >= ctx.course_correct_min_m
+                    or turned >= ctx.course_correct_min_yaw
+                )
+                cooled = now - ctx.last_course_correct >= 2.0
+                if improved and significant and cooled:
+                    ctx.last_course_correct = now
+                    self._publish_initial_pose(
+                        pose[0], pose[1], pose[2], cov_xy=0.25, cov_yaw=0.10
+                    )
+                    ctx.suppress_amcl_jump_until = now + 2.0
+                    ctx.update_pose_baseline()
+                    ctx.scan_mismatch_count = 0
+                    self.get_logger().info(
+                        "[MISSAO] Correcao de curso por scan matching: "
+                        "dx=%.2f m, dyaw=%.0f graus, alinhamento %.0f%% "
+                        "(era %.0f%%)."
+                        % (
+                            moved,
+                            math.degrees(turned),
+                            100.0 * score,
+                            100.0 * ratio,
+                        )
+                    )
+                    return
+
+        if ctx.scan_mismatch(metrics):
             ctx.scan_mismatch_count += 1
             if ctx.scan_mismatch_count == 1:
                 self.get_logger().warning(
-                    "[MISSAO] Scan/mapa inconsistente: %.0f%% de inliers "
-                    "(%d/%d pontos no mapa, %d fora)."
-                    % (100.0 * ratio, inliers, inside, total - inside)
+                    "[MISSAO] Scan/mapa inconsistente: %.0f%% de inliers, "
+                    "%.0f%% dos raios atravessam parede (%d/%d)."
+                    % (100.0 * ratio, 100.0 * through_ratio, through, inside)
                 )
             if ctx.scan_mismatch_count >= ctx.scan_match_consecutive:
                 ctx.scan_mismatch_count = 0
                 ctx.request_pose_recovery(
-                    "scan LiDAR nao corresponde ao mapa (%.0f%%)"
-                    % (100.0 * ratio),
+                    "scan LiDAR atravessa o mapa (%.0f%% dos raios, %.0f%% inliers)"
+                    % (100.0 * through_ratio, 100.0 * ratio),
                     rescan=True,
                 )
         else:
@@ -1164,8 +1831,9 @@ class TaskPlannerNode(Node):
         if now - ctx.scan_match_last_log > 5.0:
             ctx.scan_match_last_log = now
             self.get_logger().info(
-                "[MISSAO] Qualidade scan/mapa: %.0f%% (%d/%d pontos no mapa)."
-                % (100.0 * ratio, inliers, inside)
+                "[MISSAO] Qualidade scan/mapa: %.0f%% inliers, "
+                "%.0f%% raios atraves de parede (%d/%d)."
+                % (100.0 * ratio, 100.0 * through_ratio, through, inside)
             )
 
     def clear_costmaps(self) -> None:
@@ -1221,7 +1889,11 @@ class TaskPlannerNode(Node):
                 self.ctx.anchor_xy[0] - self.ctx.odom_xy[0],
                 self.ctx.anchor_xy[1] - self.ctx.odom_xy[1],
             )
-        self.ctx.suppress_amcl_jump_until = now + 2.0
+        # AMCL needs several updates to settle after a landmark reset, and the
+        # resulting correction is intentional.  Suppress jump detection long
+        # enough for the filter to converge so the reset is not mistaken for a
+        # localisation failure.
+        self.ctx.suppress_amcl_jump_until = now + 6.0
         self.ctx.recovery_locked_until = now + 2.0
         self._publish_initial_pose(
             float(station["x"]),
@@ -1344,8 +2016,6 @@ class StartChallenge(RosBehaviour):
     def update(self):
         ctx = self.ctx
         if ctx.started:
-            if ctx.impact_armed_until == 0.0:
-                ctx.impact_armed_until = time.monotonic() + 3.0
             return Status.SUCCESS
 
         if not ctx.auto_start:
@@ -1371,7 +2041,6 @@ class StartChallenge(RosBehaviour):
                 return Status.RUNNING
             if response.success:
                 ctx.started = True
-                ctx.impact_armed_until = time.monotonic() + 3.0
                 self.log("info", "Prova iniciada: %s", response.message)
                 return Status.SUCCESS
             self.log("warning", "Start recusado: %s", response.message)
@@ -1407,7 +2076,9 @@ class SubmitInitialPlan(RosBehaviour):
             return Status.RUNNING
 
         if self.state == "idle":
-            self.order, self.cost = optimal_order(ctx.mission, ctx.robot_xy)
+            self.order, self.cost = choose_order(
+                ctx.mission, ctx.robot_xy, ctx.planning_strategy
+            )
             if not self.order:
                 self.log("warning", "Nenhuma tarefa pendente no plano inicial.")
                 ctx.initial_plan_accepted = True
@@ -1416,7 +2087,8 @@ class SubmitInitialPlan(RosBehaviour):
             ratio = route_ratio(ctx.mission, self.order, ctx.robot_xy)
             self.log(
                 "info",
-                "Plano inicial otimo: %s (%.2f m, ratio previsto %.3f)",
+                "Plano inicial (%s): %s (%.2f m, ratio previsto %.3f)",
+                ctx.planning_strategy,
                 self.order,
                 self.cost,
                 ratio,
@@ -1527,11 +2199,14 @@ class SubmitDynamicPlan(RosBehaviour):
         if self.state == self.SUBMIT:
             if ctx.mission is None or ctx.robot_xy is None:
                 return Status.RUNNING
-            self.order, self.cost = optimal_order(ctx.mission, ctx.robot_xy)
+            self.order, self.cost = choose_order(
+                ctx.mission, ctx.robot_xy, ctx.planning_strategy
+            )
             ratio = route_ratio(ctx.mission, self.order, ctx.robot_xy) if self.order else 1.0
             self.log(
                 "info",
-                "Plano dinamico otimo: %s (%.2f m, ratio previsto %.3f)",
+                "Plano dinamico (%s): %s (%.2f m, ratio previsto %.3f)",
+                ctx.planning_strategy,
                 self.order,
                 self.cost,
                 ratio,
@@ -1617,12 +2292,11 @@ class NavigateToStation(RosBehaviour):
         self.nav_done_at = None
         self.retries = 0
         self.next_retry_at = 0.0
-        self.paused = False
-        self.pause_started = 0.0
+        self.dodge_until = 0.0
+        self.dodge_cooldown_until = 0.0
         self.recovering_until = 0.0
         self.restart_at = 0.0
         self.spin_until = 0.0
-        self.relocalize_after_backup = False
         self.timeout_recoveries = 0
 
     def initialise(self):
@@ -1631,12 +2305,11 @@ class NavigateToStation(RosBehaviour):
         self.nav_done_at = None
         self.retries = 0
         self.next_retry_at = 0.0
-        self.paused = False
-        self.pause_started = 0.0
+        self.dodge_until = 0.0
+        self.dodge_cooldown_until = 0.0
         self.recovering_until = 0.0
         self.restart_at = 0.0
         self.spin_until = 0.0
-        self.relocalize_after_backup = False
         self.timeout_recoveries = 0
         ctx.recovery_resume_pending = False
         ctx.reset_progress()
@@ -1719,30 +2392,52 @@ class NavigateToStation(RosBehaviour):
             self._start_navigation()
             return Status.RUNNING
 
-        if self.paused:
-            self.paused = False
-            self.start_time += time.monotonic() - self.pause_started
+        if self.dodge_until > 0.0:
+            if time.monotonic() < self.dodge_until:
+                command = ctx.dodge_command()
+                if command is None:
+                    ctx.stop_velocity()
+                else:
+                    ctx.send_velocity(command[0], command[1])
+                return Status.RUNNING
+            self.dodge_until = 0.0
+            ctx.stop_velocity()
+            ctx.no_pause_until = time.monotonic() + 1.5
+            self.start_time = time.monotonic()
+            self.nav_done_at = None
             ctx.reset_progress()
-            self.log("info", "Caminho livre; retomando navegacao para %s." % self.station)
+            self.log(
+                "info",
+                "Desvio concluido (frente %.2f m, esq %.2f m, dir %.2f m); "
+                "retomando %s."
+                % (
+                    ctx.last_dodge[0],
+                    ctx.last_dodge[1],
+                    ctx.last_dodge[2],
+                    self.station,
+                ),
+            )
             self._start_navigation()
             return Status.RUNNING
 
-        if ctx.bumper_recent() and self.recovering_until <= 0.0:
-            ctx.last_bump_time = 0.0
-            ctx.bump_cooldown_until = time.monotonic() + 5.0
+        if (
+            time.monotonic() >= self.dodge_cooldown_until
+            and ctx.obstacle_approaching()
+        ):
             ctx.nav2.cancel()
             ctx.stop_velocity()
-            self.start_time = time.monotonic()
-            self.nav_done_at = None
-            self.recovering_until = time.monotonic() + ctx.backup_time
-            # Do not start another pose recovery while the robot is still
-            # driving backwards away from the obstacle.
-            ctx.recovery_locked_until = self.recovering_until + 0.5
-            self.relocalize_after_backup = True
+            self.dodge_until = time.monotonic() + ctx.dodge_time
+            self.dodge_cooldown_until = self.dodge_until + 1.5
             ctx.reset_progress()
             self.log(
                 "warning",
-                "[MISSAO] Bumper acionado; recuando e relocalizando globalmente."
+                "Obstaculo em aproximacao (%.2f m, fechamento %.2f m/s): "
+                "desviando ativamente antes de seguir para %s."
+                % (
+                    ctx.last_approach[0],
+                    ctx.last_approach[1],
+                    self.station,
+                ),
             )
             return Status.RUNNING
 
@@ -1774,24 +2469,6 @@ class NavigateToStation(RosBehaviour):
             self.start_time = time.monotonic()
             self.nav_done_at = None
             ctx.reset_progress()
-            if self.relocalize_after_backup:
-                self.relocalize_after_backup = False
-                # Clear the temporary backup lock so the guarded recovery can
-                # request global localization now that the robot is stopped.
-                ctx.recovery_locked_until = 0.0
-                ctx.last_pose_recovery = 0.0
-                if not ctx.request_pose_recovery("impacto fisico", rescan=True):
-                    self.log(
-                        "warning",
-                        "Recuperacao ja em andamento; retomando %s." % self.station,
-                    )
-                    self._start_navigation()
-                else:
-                    self.log(
-                        "info",
-                        "Recuperacao fisica concluida; aguardando AMCL global."
-                    )
-                return Status.RUNNING
             self.log("info", "Recuperacao concluida; retomando %s." % self.station)
             self._start_navigation()
             return Status.RUNNING

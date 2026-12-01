@@ -102,13 +102,27 @@ source install/setup.bash
 
 ### 3.1 Execução completa (recomendada)
 
-Um único comando sobe o Gazebo, o avaliador, o robô diferencial, o Nav2, o
-planejador e o RViz:
+Antes de cada execução, limpe processos que possam ter sobrado de uma corrida
+anterior. Um `kill -9` no `ros2 launch` deixa o `gzserver`, o avaliador, o
+gerenciador de obstáculos e os nós do Nav2 vivos; esses órfãos continuam
+publicando `/challenge04/mission` (muitas vezes já em fase `DYNAMIC`), movem os
+carrinhos e respondem aos serviços de ciclo de vida. O resultado é uma missão
+fantasma, RViz vazio e relocalizações sem fim.
 
 ```bash
-source ~/warehouse_ws/install/setup.bash
-ros2 launch warehouse_robotica solution.launch.py
+./scripts/cleanup.sh
 ```
+
+Depois, um único comando sobe o **Gazebo com interface**, o avaliador, o robô
+diferencial, o Nav2, o planejador e o **RViz**:
+
+```bash
+source install/setup.bash
+ros2 launch warehouse_robotica solution.launch.py headless:=false show_rviz:=true
+```
+
+Sempre rode com `headless:=false show_rviz:=true` para que as duas interfaces
+fiquem visíveis durante a demonstração.
 
 O planejador chama `/challenge04/start` automaticamente assim que a missão e a
 pose do robô estiverem disponíveis. Para iniciar manualmente:
@@ -173,13 +187,20 @@ source install/setup.bash
 
 - Chassi diferencial com duas rodas motrizes e duas casters.
 - Plugin `libgazebo_ros_diff_drive.so` (`/cmd_vel`, `/odom`, TF `odom`).
-- LiDAR 2D de 720 raios, 12 m, ruído gaussiano de 1 cm, no tópico `/scan`.
+- LiDAR 2D de 720 raios, 12 m, ruído gaussiano de 1 cm, no tópico `/scan`,
+  montado em um mastro a 0,42 m do chão. Essa altura é a mesma usada para
+  gerar o mapa 005; baixar o sensor para o nível do chassi piorou muito o
+  casamento scan/mapa, então a montagem alta foi mantida.
 - Câmera de profundidade opcional (o sensor Gazebo fica desativado por padrão
   para não comprometer o tempo real; o link visual `camera_link` permanece).
-- IMU em `/imu` para fusão/extensão futura.
-- Rodas com colisão esférica e casters elevados 5 mm: garante que as rodas
-  fiquem carregadas e tracionem (no Gazebo Classic o contato de cilindro é
-  instável e os casters podiam sustentar o robô sem tração).
+- IMU em `/imu` na altura original. O IMU continua no robô e publicando, mas
+  não dispara mais recuperação: um pico de aceleração isolado não é evidência
+  confiável de colisão.
+- **Rodas sem clipping no chassi:** bitola de 0,42 m e colisão cilíndrica
+  alinhada ao eixo da roda. O chassi visível tem raio 0,18 m, menor que a borda
+  interna da roda (0,19 m), então as rodas não se sobrepõem ao corpo. O
+  contorno circular total do robô é dado pelas rodas (0,23 m); o Nav2 continua
+  planejando com `robot_radius = 0.30`.
 - Odometria por encoders (`odometry_source=0`), corrigida pelo AMCL.
 
 ### 4.2 Nav2 (`config/nav2_params.yaml`)
@@ -187,29 +208,41 @@ source install/setup.bash
 - AMCL diferencial (`nav2_amcl::DifferentialMotionModel`) no mapa 005.
 - Costmaps global e local com camada de obstáculos vinda do LiDAR; os três
   obstáculos móveis do desafio são vistos pelo sensor e desviados.
-- Planejador NavFn (A*) e controlador DWB.
+- Planejador SMAC 2D (A* em grade, `nav2_smac_planner/SmacPlanner2D`) e
+  controlador DWB. O NavFn era instável em corredores estreitos entre
+  prateleiras e falhava com "legal potential was found".
 - `bt_navigator` com a árvore de navegação padrão do Nav2 (replanejamento,
   recuperações, limpeza de costmap, rotação e ré).
 - `velocity_smoother` limitando aceleração e velocidade.
 
 ### 4.3 Planejamento de tarefas (`planner.py` + `task_planner.py`)
 
-- **Plano inicial:** resolve o problema de sequenciamento com precedências
-  (`T1 < T2`, `T3 < T4`) por programação dinâmica Held-Karp sobre subconjuntos.
-  O resultado é a rota euclidiana mínima a partir da pose real do robô.
-- **Plano dinâmico:** após `DYNAMIC_CHANGE`, busca a missão atualizada, resolve
-  novamente o problema com `PACK_A` bloqueada, `T2/T4` redirecionadas para
-  `PACK_B` e `T6/T7` adicionadas, submete o plano e envia `replan_ack`.
+- **Plano inicial:** a primeira tarefa é sempre a **mais próxima** entre as
+  liberadas; o restante da rota é resolvido de forma exata com Held-Karp. Isso
+  evita o traçado "passa pela estação próxima e vai até a mais longe", que o
+  plano puramente euclidiano produz, e mantém a rota perto do ótimo do
+  avaliador (ratio previsto ≈ 0,98 no plano inicial). A estratégia aceita
+  `planning_strategy:=optimal` (Held-Karp puro) ou `nearest` (padrão).
+- **Plano dinâmico:** após `DYNAMIC_CHANGE`, busca a missão atualizada, recalcula
+  a ordem a partir da pose atual com `PACK_A` bloqueada, `T2/T4` redirecionadas
+  para `PACK_B` e `T6/T7` adicionadas, submete o plano e envia `replan_ack`.
 - **Execução:** cada tarefa é uma subárvore
   `NavigateToStation -> CompleteTask`. A chegada é confirmada pelo evento
   `ARRIVED` do avaliador (pose real no Gazebo), não pela pose do AMCL.
 - **Segurança:** nenhuma navegação é enviada para estação bloqueada depois do
   evento dinâmico; o goal do Nav2 é cancelado imediatamente.
-- **Supervisor de obstáculos dinâmicos:** quando um carrinho/tambor chega a
-  menos de 1,0 m, o goal do Nav2 é cancelado e o robô espera a passagem antes
-  de retomar. Isso evita que o obstáculo cinemático empurre o robô contra uma
-  estante (o que travava o DWB e causava a trepidação). Se o robô ficar sem
-  progresso por 8 s, ele recua 1,2 s e tenta novamente.
+- **Desvio ativo de obstáculos dinâmicos (LiDAR):** o histórico do menor
+  alcance frontal é comparado com a própria velocidade do robô (derivada da
+  odometria). Quando algo externo se aproxima mais rápido do que o robô
+  poderia, o goal do Nav2 é cancelado por 1,8 s e o robô **contorna** o
+  obstáculo: compara o espaço livre à esquerda e à direita e faz um arco para o
+  lado mais aberto, voltando ao goal em seguida. Só recua se os dois lados
+  estiverem bloqueados. O costmap local foi ampliado para 6 × 6 m (alcance
+  4,0 m) para o DWB também começar a desviar mais cedo. Nenhum estado do mundo
+  no Gazebo é usado.
+- **Falha física:** um empurrão muito violento ainda pode tombar o robô. Nesse
+  caso nenhuma pose valida (o LiDAR aponta para o chão/teto); após 3 ciclos o
+  robô para em vez de navegar errado.
 
 ### 4.4 Árvore de comportamentos
 
@@ -218,14 +251,15 @@ RetryMission
 └── Sequence WarehouseMission
     ├── WaitForSystem              # missão + pose + serviços
     ├── StartChallenge             # /challenge04/start
-    ├── Selector PlanOrReplan
-    │   ├── Sequence InitialMission
-    │   │   ├── SubmitInitialPlan  # Held-Karp + submit_plan
-    │   │   ├── ExecuteTasks
-    │   │   └── WaitForDynamic     # aguarda o evento das 45 s, se preciso
-    │   └── Sequence DynamicReplan
-    │       ├── SubmitDynamicPlan  # get_mission + submit + replan_ack
-    │       └── ExecuteTasks
+    ├── PoseRecoveryGuard          # pausa a missão durante recuperação de pose
+    │   └── Selector PlanOrReplan
+    │       ├── Sequence InitialMission
+    │       │   ├── SubmitInitialPlan  # vizinho mais próximo + submit_plan
+    │       │   ├── ExecuteTasks
+    │       │   └── WaitForDynamic     # aguarda o evento das 45 s, se preciso
+    │       └── Sequence DynamicReplan
+    │           ├── SubmitDynamicPlan  # get_mission + submit + replan_ack
+    │           └── ExecuteTasks
     └── LogFinalScore
 ```
 
@@ -244,10 +278,48 @@ Sequence Task[Tn]
 | Modelagem URDF e TF | robô diferencial, frame `base_footprint → base_link → laser` |
 | Sensores e simulação | LiDAR 2D, IMU e câmera (link visual/opcional), plugins Gazebo |
 | Localização e mapas | AMCL + mapa 005 do armazém |
-| Navegação autônoma | Nav2, costmaps, NavFn, DWB, recuperações |
+| Navegação autônoma | Nav2, costmaps, SMAC 2D, DWB, recuperações |
 | Árvore de comportamentos | planejador de tarefas e `bt_navigator` do Nav2 |
-| Planejamento de tarefas | Held-Karp com precedências e replanejamento |
+| Planejamento de tarefas | vizinho mais próximo com precedências e replanejamento |
 | Integração ROS 2 | tópicos, serviços, ações, QoS *transient-local* da missão |
+
+### 4.6 Localização e validação LiDAR/mapa
+
+O ponto mais frágil do armazém é a localização: as prateleiras são fileiras
+repetidas e o AMCL pode convergir para a linha errada com covariância baixa.
+
+- **Verificação *through-wall*:** a cada 0,5 s o scan é comparado com o mapa
+  estático usando uma travessia DDA exata célula a célula. Um raio que
+  atravessa uma parede mapeada antes do ponto medido indica pose errada. Um
+  carrinho só pode *ocultar* um raio (medida mais curta), nunca fazê-lo
+  atravessar uma parede — por isso esse sinal é imune aos obstáculos móveis.
+- **Critério combinado:** só há recuperação quando a fração de raios que
+  atravessam parede é alta (≥ 50%) **ou** quando ela é moderada (≥ 30%) e a
+  fração de inliers também cai (< 40%). Isso evita os 360° causados por
+  carrinhos e por encostar em estantes.
+- **Correção de curso por scan matching (estilo SLAM):** a cada 0,5 s, se o
+  scan não concorda com o mapa, os pontos do LiDAR são ajustados ao campo de
+  distância do mapa por Gauss-Newton (12 iterações, ~220 raios). Em testes
+  sintéticos, partindo de erros de 0,15–0,42 m e 5–11°, o método retorna a
+  menos de 0,10 m e 0,3° do pose verdadeiro. A correção só é publicada como
+  `/initialpose` quando é realmente significativa (≥ 0,30 m ou ≥ 8,6°), no
+  máximo a cada 2 s: correções minúsculas em sequência faziam o AMCL oscilar
+  em yaw e reiniciar a navegação perto das estações. Também desligamos a
+  injeção aleatória de partículas do AMCL (`recovery_alpha_fast/slow = 0`),
+  que em fileiras de prateleiras repetidas saltava para hipóteses giradas.
+- **Busca multi-start na recuperação:** quando a pose não se confirma, o mesmo
+  matcher roda a partir de 9 sementes (predição âncora+odometria, deslocamentos
+  de ±0,6 m e rotações de ±0,35/0,7 rad) e a melhor hipótese só é aceita se o
+  scan também passar na verificação *through-wall*.
+- **Revarredura 360° real:** quando a pose não se confirma, o robô executa um
+  giro completo medido por odometria, reinicializa o AMCL global, limpa os
+  costmaps e valida a pose antes de voltar a navegar. Se após 3 ciclos nada
+  validar, ele para em vez de dirigir com localização errada.
+- **Supervisor de inicialização (`startup_supervisor`):** o
+  `lifecycle_manager` do Nav2 às vezes trava ao configurar o `map_server`
+  (RViz vazio, sem frame `map`, missão sem pose). O supervisor garante que
+  `map_server` e `amcl` cheguem a `active` e publica a pose inicial conhecida
+  do HOME.
 
 ---
 

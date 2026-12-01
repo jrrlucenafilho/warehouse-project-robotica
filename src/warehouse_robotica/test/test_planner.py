@@ -6,6 +6,9 @@ import math
 import unittest
 
 from warehouse_robotica.planner import (
+    choose_order,
+    nearest_order,
+    nearest_then_optimal,
     optimal_order,
     pending_tasks,
     route_distance,
@@ -93,6 +96,41 @@ class PlannerTest(unittest.TestCase):
         order, cost = optimal_order(mission, (0.0, 0.0))
         self.assert_valid_order(mission, order, (0.0, 0.0))
         self.assertAlmostEqual(cost, route_distance(order, mission["tasks"], STATIONS, (0.0, 0.0)))
+
+    def test_nearest_order_starts_at_closest_ready_task(self):
+        mission = make_mission()
+        order, cost = nearest_order(mission, (0.0, 0.0))
+        # AUDIT is the closest station to HOME, so T5 must come first.
+        self.assertEqual(order[0], "T5")
+        pending = {t["id"] for t in pending_tasks(mission)}
+        self.assertEqual(set(order), pending)
+        position = {tid: i for i, tid in enumerate(order)}
+        table = {t["id"]: t for t in mission["tasks"]}
+        for tid in order:
+            for dep in table[tid]["depends_on"]:
+                if dep in pending:
+                    self.assertLess(position[dep], position[tid])
+        self.assertAlmostEqual(
+            cost, route_distance(order, mission["tasks"], STATIONS, (0.0, 0.0))
+        )
+        # Greedy is never shorter than the optimal tour.
+        _, optimum = optimal_order(mission, (0.0, 0.0))
+        self.assertGreaterEqual(cost + 1e-9, optimum)
+
+    def test_choose_order_switches_strategy(self):
+        mission = make_mission()
+        nearest, _ = choose_order(mission, (0.0, 0.0), "nearest")
+        exact, _ = choose_order(mission, (0.0, 0.0), "optimal")
+        self.assertEqual(nearest, nearest_then_optimal(mission, (0.0, 0.0))[0])
+        self.assertEqual(exact, optimal_order(mission, (0.0, 0.0))[0])
+        self.assertEqual(nearest[0], "T5")
+
+    def test_nearest_then_optimal_beats_pure_greedy(self):
+        mission = make_mission(dynamic=True, completed=["T1", "T2"])
+        hybrid, hybrid_cost = nearest_then_optimal(mission, (3.25, -1.24))
+        greedy, greedy_cost = nearest_order(mission, (3.25, -1.24))
+        self.assertEqual(hybrid[0], greedy[0])
+        self.assertLessEqual(hybrid_cost + 1e-9, greedy_cost)
 
     def test_dynamic_plan_reroutes_and_includes_new_tasks(self):
         # T1 and T2 were already completed in PACK_A before the event.
