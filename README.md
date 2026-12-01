@@ -30,7 +30,6 @@ warehouse-project-robotica/
 │   │   └── README.md                    # documentação original
 │   └── warehouse_robotica/              # SOLUÇÃO DA EQUIPE
 │       ├── config/nav2_params.yaml      # AMCL, costmaps, DWB, BT navigator
-│       ├── docs/                        # arquitetura, checklist, bugs
 │       ├── launch/                      # solution / robot / nav2
 │       ├── rviz/solution.rviz
 │       ├── test/test_planner.py
@@ -40,6 +39,7 @@ warehouse-project-robotica/
 │           └── task_planner.py          # árvore de comportamentos ROS 2
 ├── docs/                                # relatório e checklist do projeto
 ├── scripts/                             # build, execução e verificação
+├── LICENSE
 └── Instrucoes_Projeto_ROB_2026-2.pdf
 ```
 
