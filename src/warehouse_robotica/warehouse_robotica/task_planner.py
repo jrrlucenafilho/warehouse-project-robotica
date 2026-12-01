@@ -867,9 +867,19 @@ class NavigateToStation(RosBehaviour):
             ctx.nav2.cancel()
             return Status.FAILURE
 
-        if ctx.has_event(self.start_time, "ARRIVED", station=self.station):
+        arrived_event = ctx.latest_event(self.start_time, "ARRIVED", station=self.station)
+        if arrived_event is not None:
             # The evaluator validates a 0.65 m radius, so there is no reason to
             # keep chasing the tighter Nav2 goal once ARRIVED has been emitted.
+            self.log(
+                "info",
+                "[MISSAO] CHEGOU em %s para a tarefa %s (distancia %.2f m)"
+                % (
+                    self.station,
+                    self.task["id"],
+                    float(arrived_event.get("distance_m", 0.0)),
+                ),
+            )
             ctx.nav2.cancel()
             ctx.stop_velocity()
             return Status.SUCCESS
@@ -1001,18 +1011,33 @@ class CompleteTask(RosBehaviour):
         ctx = self.ctx
         task_id = self.task["id"]
         if task_id in ctx.completed:
+            self.log(
+                "info",
+                "[MISSAO] TAREFA CONCLUIDA: %s em %s"
+                % (task_id, self.task["station"]),
+            )
             return Status.SUCCESS
         if not self.sent:
             # Already completed before this leaf was initialised.
             return Status.SUCCESS
 
         if ctx.has_event(self.start_time, "TASK_COMPLETED", task_id=task_id):
+            self.log(
+                "info",
+                "[MISSAO] TAREFA CONCLUIDA: %s em %s"
+                % (task_id, self.task["station"]),
+            )
             return Status.SUCCESS
 
         rejected = ctx.latest_event(self.start_time, "TASK_REJECTED", task_id=task_id)
         if rejected is not None:
             reason = rejected.get("reason")
             if reason == "already_completed":
+                self.log(
+                    "info",
+                    "[MISSAO] TAREFA JA ESTAVA CONCLUIDA: %s em %s"
+                    % (task_id, self.task["station"]),
+                )
                 return Status.SUCCESS
             self.log("warning", "Tarefa %s rejeitada: %s", task_id, rejected)
             return Status.FAILURE
@@ -1086,6 +1111,11 @@ class ExecuteTasks(RosBehaviour):
 
         if self.child is None:
             self.child = self._build_child(task)
+            self.log(
+                "info",
+                "[MISSAO] INICIANDO TAREFA %s -> %s"
+                % (task_id, task["station"]),
+            )
 
         # py_trees 2.x Behaviour.tick() is a generator; tick_once() consumes it
         # and the resulting status is stored on the child.
