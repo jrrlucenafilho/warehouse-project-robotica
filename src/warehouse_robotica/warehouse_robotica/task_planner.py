@@ -281,7 +281,12 @@ class Nav2Bridge:
         pose.pose.orientation.w = qw
         goal.pose = pose
 
-        future = self.client.send_goal_async(goal)
+        try:
+            future = self.client.send_goal_async(goal)
+        except Exception as exc:  # pragma: no cover - transport errors
+            self.state = self.ERROR
+            self.error = str(exc)
+            return
         future.add_done_callback(lambda f: self._on_goal_response(f, seq))
 
     def cancel(self) -> None:
@@ -437,6 +442,9 @@ class MissionContext:
 
         self.auto_start = bool(node.get_parameter("auto_start").value)
         self.startup_delay = float(node.get_parameter("startup_delay_sec").value)
+        self.nav2_start_timeout = float(
+            node.get_parameter("nav2_start_timeout_sec").value
+        )
         self.navigate_timeout = float(node.get_parameter("navigate_timeout_sec").value)
         self.complete_timeout = float(node.get_parameter("complete_timeout_sec").value)
         self.plan_timeout = float(node.get_parameter("plan_timeout_sec").value)
@@ -1354,6 +1362,7 @@ class TaskPlannerNode(Node):
         self.declare_parameter("auto_start", True)
         self.declare_parameter("tick_rate", 10.0)
         self.declare_parameter("startup_delay_sec", 1.0)
+        self.declare_parameter("nav2_start_timeout_sec", 30.0)
         self.declare_parameter("navigate_timeout_sec", 90.0)
         self.declare_parameter("complete_timeout_sec", 10.0)
         self.declare_parameter("plan_timeout_sec", 10.0)
@@ -1989,6 +1998,12 @@ class WaitForSystem(RosBehaviour):
             return Status.RUNNING
         if not ctx.node.service_ready():
             return Status.RUNNING
+        if ctx.require_nav2 and not ctx.nav2.ready():
+            # Wait a bounded amount for Nav2 so the evaluator clock does not
+            # start while the robot cannot move, but never hang forever if the
+            # lifecycle stack fails to come up.
+            if now - self.first_tick < ctx.nav2_start_timeout:
+                return Status.RUNNING
         if time.monotonic() - self.first_tick < ctx.startup_delay:
             return Status.RUNNING
         if not self.logged:
@@ -2643,12 +2658,6 @@ class ExecuteTasks(RosBehaviour):
                 self.child.terminate(Status.INVALID)
                 self.child = None
             return Status.FAILURE
-
-        # Planning and the timer start immediately, but physical execution must
-        # wait for the Nav2 action server (the planning points are secured even
-        # if Nav2 takes a long time to activate).
-        if ctx.require_nav2 and not ctx.nav2.ready():
-            return Status.RUNNING
 
         if self.index >= len(self.task_ids):
             self.log("info", "Todas as tarefas do plano atual foram concluidas.")

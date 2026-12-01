@@ -316,10 +316,14 @@ repetidas e o AMCL pode convergir para a linha errada com covariância baixa.
   costmaps e valida a pose antes de voltar a navegar. Se após 3 ciclos nada
   validar, ele para em vez de dirigir com localização errada.
 - **Supervisor de inicialização (`startup_supervisor`):** o
-  `lifecycle_manager` do Nav2 às vezes trava ao configurar o `map_server`
-  (RViz vazio, sem frame `map`, missão sem pose). O supervisor garante que
-  `map_server` e `amcl` cheguem a `active` e publica a pose inicial conhecida
-  do HOME.
+  `lifecycle_manager` do Nav2 às vezes trava ao configurar nós (RViz vazio,
+  sem frame `map`, `bt_navigator`/`planner_server` presos em `unconfigured`,
+  missão sem pose). O supervisor garante que `map_server`, `amcl` e toda a
+  pilha de navegação cheguem a `active`, na ordem do `nav2_bringup`, e publica
+  a pose inicial conhecida do HOME apenas se a missão ainda não começou.
+  O planejador espera o Nav2 por no máximo 30 s antes de iniciar o relógio do
+  avaliador, para não começar a prova com o robô parado — mas também não fica
+  preso para sempre se a pilha não subir.
 
 ---
 

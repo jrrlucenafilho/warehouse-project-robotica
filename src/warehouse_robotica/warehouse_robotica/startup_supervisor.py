@@ -26,6 +26,20 @@ from lifecycle_msgs.srv import ChangeState, GetState
 from rclpy.node import Node
 
 
+# Activation order mirrors nav2_bringup: a node that starts a server must be
+# active before the node that connects to it.
+LOCALIZATION_NODES = ["map_server", "amcl"]
+NAV2_NODES = [
+    "controller_server",
+    "smoother_server",
+    "planner_server",
+    "behavior_server",
+    "bt_navigator",
+    "waypoint_follower",
+    "velocity_smoother",
+]
+
+
 TRANSITION_IDS = {
     "configure": Transition.TRANSITION_CONFIGURE,
     "activate": Transition.TRANSITION_ACTIVATE,
@@ -75,7 +89,7 @@ def _change_state(node, name, transition):
 def _ensure_active(node, name):
     state = _get_state(node, name)
     if state is None:
-        node.get_logger().warning(
+        node.get_logger().debug(
             "[STARTUP] %s: servico de ciclo de vida indisponivel." % name
         )
         return False
@@ -128,21 +142,32 @@ def _publish_initial_pose(node, x, y, yaw):
 def main(args=None):
     rclpy.init(args=args)
     node = Node("startup_supervisor")
-    node.declare_parameter("timeout_sec", 90.0)
+    node.declare_parameter("timeout_sec", 120.0)
     node.declare_parameter("period_sec", 3.0)
+    node.declare_parameter("ensure_nav2", True)
     node.declare_parameter("startup_x", 0.0)
     node.declare_parameter("startup_y", 0.0)
     node.declare_parameter("startup_yaw", 0.0)
     timeout = float(node.get_parameter("timeout_sec").value)
     period = float(node.get_parameter("period_sec").value)
+    ensure_nav2 = bool(node.get_parameter("ensure_nav2").value)
     x = float(node.get_parameter("startup_x").value)
     y = float(node.get_parameter("startup_y").value)
     yaw = float(node.get_parameter("startup_yaw").value)
 
+    targets = list(LOCALIZATION_NODES)
+    if ensure_nav2:
+        targets += NAV2_NODES
+
     deadline = time.monotonic() + timeout
     ready = False
     while time.monotonic() < deadline:
-        if _ensure_active(node, "map_server") and _ensure_active(node, "amcl"):
+        rclpy.spin_once(node, timeout_sec=0.1)
+        all_ok = True
+        for name in targets:
+            if not _ensure_active(node, name):
+                all_ok = False
+        if all_ok:
             ready = True
             break
         rclpy.spin_once(node, timeout_sec=0.1)
@@ -152,7 +177,7 @@ def main(args=None):
         _publish_initial_pose(node, x, y, yaw)
     else:
         node.get_logger().error(
-            "[STARTUP] Nao foi possivel ativar map_server/amcl em %.0f s." % timeout
+            "[STARTUP] Nao foi possivel ativar toda a pilha em %.0f s." % timeout
         )
     node.destroy_node()
     rclpy.shutdown()
