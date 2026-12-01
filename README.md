@@ -11,10 +11,10 @@ O repositório contém:
   diferencial, a configuração do Nav2 e o planejador de tarefas baseado em
   árvore de comportamentos.
 
-> **Resultado da última execução:** **29,59/30** (tempo 82,0 s), com 7/7
+> **Resultado da última execução:** **29,50/30** (tempo 87,8 s), com 7/7
 > tarefas concluídas, plano inicial e dinâmico válidos, `replan_ack`
 > reconhecido e nenhuma tentativa de navegar para `PACK_A` bloqueada.
-> A única perda foi temporal (2,59/3), porque a execução levou 82,0 s dos
+> A única perda relevante foi temporal, porque a execução levou 87,8 s dos
 > 600 s disponíveis. Detalhes na seção [Pontuação](#8-pontuação-e-vídeo).
 
 ---
@@ -36,7 +36,7 @@ warehouse-project-robotica/
 │       ├── test/test_planner.py
 │       ├── urdf/warehouse_robot.urdf.xacro
 │       └── warehouse_robotica/
-│           ├── planner.py               # planejamento ótimo (sem ROS)
+│           ├── planner.py               # planejamento de tarefas (sem ROS)
 │           └── task_planner.py          # árvore de comportamentos ROS 2
 ├── docs/                                # relatório e checklist do projeto
 ├── scripts/                             # build, execução e verificação
@@ -362,7 +362,7 @@ ros2 topic hz /scan
 | Critério | Pontos | Como a solução ataca |
 |---|---:|---|
 | Planejamento e dependências | 8 | plano cobre 100% das pendentes e respeita todas as precedências |
-| Eficiência de sequência | 5 | Held-Karp devolve a rota euclidiana mínima (ratio 1,0) |
+| Eficiência de sequência | 5 | primeira tarefa mais próxima + Held-Karp no restante (ratio previsto ≈0,98) |
 | Execução das operações | 8 | 7/7 tarefas, PICK antes de DELIVER, chegada validada pelo avaliador |
 | Replanejamento dinâmico | 6 | plano novo válido + `replan_ack` + nenhuma navegação para `PACK_A` |
 | Eficiência temporal | 3 | rota curta, velocidade 0,5 m/s, sem paradas desnecessárias |
@@ -370,11 +370,13 @@ ros2 topic hz /scan
 
 Observações:
 
-- O plano inicial é submetido **antes** do Nav2 terminar de ativar. Assim os 8
-  pontos de planejamento ficam garantidos mesmo se a pilha de navegação demorar.
-- A rota inicial ótima a partir de HOME foi de **14,90 m**; o plano dinâmico, refeito da pose do evento, ficou em **8,44 m**.
-- Execução validada em 01/12/2026: **29,59/30** em 82,04 s. A perda de
-  0,41 ponto é apenas a parcela temporal (2,59/3).
+- O plano inicial é submetido depois que a missão, a pose e o servidor de ação
+  do Nav2 estão prontos (o supervisor de inicialização garante a pilha ativa).
+- O ratio previsto da rota fica em ≈0,98 no plano inicial e ≈0,99 no plano
+  dinâmico; a diferença para 1,0 é o traçado mais intuitivo do vizinho mais
+  próximo na primeira tarefa.
+- Execução validada em 01/12/2026: **29,50/30** em 87,84 s. A perda é apenas a
+  parcela temporal (2,56/3).
 
 ---
 
@@ -410,7 +412,7 @@ ros2 launch warehouse_robotica solution.launch.py
 ros2 service call /challenge04/get_score std_srvs/srv/Trigger "{}"
 ```
 
-Resultado: **29,59/30**, 7/7 tarefas, 82,04 s, sem tentativa de navegar para
+Resultado: **29,50/30**, 7/7 tarefas, 87,84 s, sem tentativa de navegar para
 `PACK_A` após o evento dinâmico.
 
 ---
@@ -422,19 +424,20 @@ Resultado: **29,59/30**, 7/7 tarefas, 82,04 s, sem tentativa de navegar para
 | Item | Valor |
 |---|---|
 | Data da execução | 01/12/2026 |
-| Pontuação final (`/challenge04/get_score`) | **29,59 / 30** (no instante do término) |
+| Pontuação final (`/challenge04/get_score`) | **29,50 / 30** (no instante do término) |
 | Link do vídeo | _a preencher após a gravação_ |
-| Tempo de execução | 82,04 s |
+| Tempo de execução | 87,84 s |
 | Tarefas concluídas | 7/7 (T1–T7) |
-| Plano inicial / dinâmico | válidos (ratio 1,000) |
+| Plano inicial / dinâmico | válidos (ratios ≈0,98 / ≈0,99) |
 | `blocked_navigation_attempt` | `false` |
 
 Roteiro sugerido para o vídeo (3–5 min):
 
 1. Mostrar o comando `ros2 launch warehouse_robotica solution.launch.py`.
 2. Mostrar o RViz com mapa, robô, LiDAR e marcadores das estações.
-3. Mostrar o log `Plano inicial otimo: [...]`.
-4. Mostrar a execução das tarefas e a chegada em `PACK_A`.
+3. Mostrar o log `Plano inicial (nearest): [...]`.
+4. Mostrar a execução das tarefas e as chegadas às estações (a entrega vai a
+   `PACK_A` antes das 45 s ou a `PACK_B` depois do evento dinâmico).
 5. Mostrar o evento `DYNAMIC_CHANGE`, o novo plano e o `REPLAN_ACKNOWLEDGED`.
 6. Mostrar a execução de `T6/T7` em `PACK_B`.
 7. Mostrar `ros2 service call /challenge04/get_score ...` com a pontuação final.
@@ -489,7 +492,7 @@ Destaques:
 |---|---|
 | `Nome 1` | URDF/robô diferencial, plugins Gazebo, sensores |
 | `Nome 2` | Nav2/AMCL/costmaps, mapa e ajuste de parâmetros |
-| `Nome 3` | planejador Held-Karp, árvore de comportamentos, replanejamento |
+| `Nome 3` | planejamento (vizinho mais próximo + Held-Karp), árvore de comportamentos, replanejamento |
 | `Nome 4` (opcional) | testes, documentação, vídeo e apresentação |
 
 ---
