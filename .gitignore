@@ -1,0 +1,58 @@
+# ---------------------------------------------------------------------------
+# Local evaluation reports (kept out of the public project on purpose)
+# ---------------------------------------------------------------------------
+prs/
+
+# ---------------------------------------------------------------------------
+# ROS 2 / colcon workspace artefacts
+# ---------------------------------------------------------------------------
+build/
+install/
+log/
+*.log
+
+# Sourced local ROS environment / secrets
+.env
+.env.*
+*.env
+ros_env.sh
+setup_local.sh
+dds_config.xml
+cyclonedds.xml
+fastdds.xml
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+venv/
+.venv/
+
+# ---------------------------------------------------------------------------
+# Editors / OS
+# ---------------------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ---------------------------------------------------------------------------
+# Simulation recordings and large local outputs
+# ---------------------------------------------------------------------------
+*.bag
+*.bag.active
+*.db3
+*.mcap
+*.sqlite3
+*.png.tmp
+*.pgm.tmp

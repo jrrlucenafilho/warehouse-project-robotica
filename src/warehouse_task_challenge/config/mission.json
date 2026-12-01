@@ -1,0 +1,91 @@
+{
+  "challenge": "04",
+  "title": "Operacao logistica com replanejamento",
+  "frame": "world",
+  "initial_tasks": [
+    {
+      "id": "T1",
+      "type": "PICK",
+      "item": "SKU-A",
+      "station": "RACK_A",
+      "depends_on": [],
+      "description": "Coletar SKU-A na prateleira A"
+    },
+    {
+      "id": "T2",
+      "type": "DELIVER",
+      "item": "SKU-A",
+      "station": "PACK_A",
+      "depends_on": [
+        "T1"
+      ],
+      "description": "Levar SKU-A para expedicao"
+    },
+    {
+      "id": "T3",
+      "type": "PICK",
+      "item": "SKU-B",
+      "station": "RACK_B",
+      "depends_on": [],
+      "description": "Coletar SKU-B na prateleira B"
+    },
+    {
+      "id": "T4",
+      "type": "DELIVER",
+      "item": "SKU-B",
+      "station": "PACK_A",
+      "depends_on": [
+        "T3"
+      ],
+      "description": "Levar SKU-B para expedicao"
+    },
+    {
+      "id": "T5",
+      "type": "INSPECT",
+      "item": null,
+      "station": "AUDIT",
+      "depends_on": [],
+      "description": "Executar auditoria de inventario"
+    }
+  ],
+  "dynamic_tasks": [
+    {
+      "id": "T6",
+      "type": "PICK",
+      "item": "SKU-C",
+      "station": "RACK_D",
+      "depends_on": [],
+      "description": "Coletar SKU-C na prateleira D"
+    },
+    {
+      "id": "T7",
+      "type": "DELIVER",
+      "item": "SKU-C",
+      "station": "PACK_B",
+      "depends_on": [
+        "T6"
+      ],
+      "description": "Levar SKU-C para expedicao alternativa"
+    }
+  ],
+  "dynamic_event": {
+    "after_sec": 45.0,
+    "blocked_station": "PACK_A",
+    "reroute": {
+      "T2": "PACK_B",
+      "T4": "PACK_B"
+    },
+    "message": "PACK_A interditada; redirecionar entregas pendentes para PACK_B e incluir T6/T7."
+  },
+  "scoring": {
+    "planning": 8,
+    "route_efficiency": 5,
+    "operation_execution": 8,
+    "dynamic_replanning": 6,
+    "time_efficiency": 3,
+    "total": 30
+  },
+  "notes": [
+    "Coordenadas de estacoes sao pontos de aproximacao propostos no frame world; revise visualmente no seu setup e ajuste stations.json se a versao local do mundo diferir."
+  ]
+}
