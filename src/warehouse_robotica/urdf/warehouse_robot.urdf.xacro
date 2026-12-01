@@ -14,10 +14,13 @@
   <xacro:property name="base_link_z" value="0.12"/>
   <xacro:property name="wheel_radius" value="0.10"/>
   <xacro:property name="wheel_width" value="0.04"/>
-  <xacro:property name="wheel_separation" value="0.38"/>
+  <xacro:property name="wheel_separation" value="0.46"/>
   <xacro:property name="chassis_length" value="0.42"/>
   <xacro:property name="chassis_width" value="0.36"/>
   <xacro:property name="chassis_height" value="0.18"/>
+  <xacro:property name="chassis_radius" value="0.20"/>
+  <xacro:property name="bumper_radius" value="0.235"/>
+  <xacro:property name="bumper_height" value="0.05"/>
 
   <xacro:macro name="box_inertia" params="mass x y z">
     <inertial>
@@ -53,6 +56,15 @@
     </inertial>
   </xacro:macro>
 
+  <xacro:macro name="cylinder_inertia" params="mass radius length">
+    <inertial>
+      <mass value="${mass}"/>
+      <inertia ixx="${mass * (3.0*radius*radius + length*length) / 12.0}" ixy="0.0" ixz="0.0"
+               iyy="${mass * radius * radius / 2.0}" iyz="0.0"
+               izz="${mass * (3.0*radius*radius + length*length) / 12.0}"/>
+    </inertial>
+  </xacro:macro>
+
   <!-- ==================== base ==================== -->
   <link name="base_footprint"/>
 
@@ -65,36 +77,35 @@
   <link name="base_link">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><box size="${chassis_length} ${chassis_width} ${chassis_height}"/></geometry>
+      <geometry><cylinder radius="${chassis_radius}" length="${chassis_height}"/></geometry>
       <material name="orange"><color rgba="0.95 0.45 0.10 1.0"/></material>
     </visual>
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><box size="${chassis_length} ${chassis_width} ${chassis_height}"/></geometry>
+      <geometry><cylinder radius="${chassis_radius}" length="${chassis_height}"/></geometry>
     </collision>
-    <xacro:box_inertia mass="8.0" x="${chassis_length}" y="${chassis_width}" z="${chassis_height}"/>
+    <xacro:cylinder_inertia mass="8.0" radius="${chassis_radius}" length="${chassis_height}"/>
   </link>
 
   <!-- ==================== bumper / contact sensor ==================== -->
   <link name="bumper">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><box size="0.44 0.40 0.16"/></geometry>
+      <geometry><cylinder radius="${bumper_radius}" length="${bumper_height}"/></geometry>
       <material name="bumper_yellow"><color rgba="0.95 0.75 0.05 1.0"/></material>
     </visual>
     <collision name="bumper_collision">
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><box size="0.44 0.40 0.16"/></geometry>
+      <geometry><cylinder radius="${bumper_radius}" length="${bumper_height}"/></geometry>
     </collision>
-    <inertial>
-      <mass value="0.20"/>
-      <inertia ixx="0.005" ixy="0" ixz="0" iyy="0.006" iyz="0" izz="0.009"/>
-    </inertial>
+    <xacro:cylinder_inertia mass="0.20" radius="${bumper_radius}" length="${bumper_height}"/>
   </link>
   <joint name="bumper_joint" type="fixed">
     <parent link="base_link"/>
     <child link="bumper"/>
-    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <!-- Sits just above the wheels so the cylindrical bumper cannot clip the
+         wheel meshes when viewed from above. -->
+    <origin xyz="0 0 0.11" rpy="0 0 0"/>
   </joint>
   <gazebo reference="bumper_joint">
     <preserveFixedJoint>true</preserveFixedJoint>
