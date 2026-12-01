@@ -100,6 +100,7 @@ def generate_launch_description():
             "params_file": LaunchConfiguration("nav2_params_file"),
             "use_sim_time": sim_time,
             "autostart": "true",
+            "slam": LaunchConfiguration("slam"),
         }.items(),
     )
 
@@ -133,6 +134,7 @@ def generate_launch_description():
             DeclareLaunchArgument("launch_arena", default_value="true"),
             DeclareLaunchArgument("headless", default_value="False"),
             DeclareLaunchArgument("show_rviz", default_value="True"),
+            DeclareLaunchArgument("slam", default_value="False"),
             DeclareLaunchArgument("sim_time", default_value="true"),
             DeclareLaunchArgument("auto_start", default_value="true"),
             DeclareLaunchArgument("x", default_value="0.0"),
