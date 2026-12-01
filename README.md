@@ -205,6 +205,13 @@ source install/setup.bash
   (usávamos 0,30) cria uma faixa "letal" artificial onde o robô cabe
   fisicamente mas o SMAC se recusa a planejar ("start in lethal space"); a
   margem de segurança fica no controlador (`BaseObstacle.scale = 0.15`).
+- **Estabilidade anti-tombo:** quatro casters esféricos de 2 cm em
+  `(±0,134, ±0,134)`, 2 mm acima do chão e com atrito ≈0,001. Ficam dentro do
+  raio do chassi (0,21 m), então só aparecem por baixo do robô, e ampliam o
+  polígono de apoio de 0,113 m para 0,134 m de raio interno. Uma placa de 4 kg
+  na base e a inércia do chassi deslocada para `z = −0,05` baixam o centro de
+  massa de ≈0,104 m para ≈0,068 m; o ângulo estático de tombamento na direção
+  fraca sobe de ≈47° para ≈63°.
 - Odometria por encoders (`odometry_source=0`), corrigida pelo AMCL.
 
 ### 4.2 Nav2 (`config/nav2_params.yaml`)
