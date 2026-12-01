@@ -338,7 +338,7 @@ class TaskPlannerNode(Node):
         self.declare_parameter("nav2_action", "navigate_to_pose")
         self.declare_parameter("station_yaws", "{}")
         self.declare_parameter("safety_enabled", True)
-        self.declare_parameter("safety_radius", 1.0)
+        self.declare_parameter("safety_radius", 0.65)
         self.declare_parameter("stuck_timeout_sec", 8.0)
         self.declare_parameter("backup_time_sec", 1.2)
         self.declare_parameter("backup_speed", -0.15)
