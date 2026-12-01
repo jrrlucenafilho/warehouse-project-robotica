@@ -20,11 +20,11 @@
   <xacro:property name="chassis_length" value="0.42"/>
   <xacro:property name="chassis_width" value="0.36"/>
   <xacro:property name="chassis_height" value="0.18"/>
-  <xacro:property name="chassis_radius" value="0.18"/>
-  <!-- The chassis stays inside the wheel cylinders (inner edge 0.19 m) so the
-       wheels do not clip into the visible body.  The overall circular footprint
-       is set by the wheels (outer edge 0.23 m); Nav2 plans with robot_radius
-       0.30, so the real clearance is preserved. -->
+  <!-- Chassis meets the inner face of the wheels exactly: wheel centre 0.23 m
+       minus half width 0.02 m = 0.21 m.  Tangency avoids both clipping into the
+       wheel and a visible air gap.  The collision stays smaller so it cannot
+       intersect the wheel cylinders. -->
+  <xacro:property name="chassis_radius" value="0.21"/>
   <xacro:property name="chassis_collision_radius" value="0.17"/>
 
   <xacro:macro name="box_inertia" params="mass x y z">

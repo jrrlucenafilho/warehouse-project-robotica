@@ -196,9 +196,10 @@ source install/setup.bash
 - IMU em `/imu` na altura original. O IMU continua no robô e publicando, mas
   não dispara mais recuperação: um pico de aceleração isolado não é evidência
   confiável de colisão.
-- **Rodas sem clipping no chassi:** bitola de 0,46 m e colisão cilíndrica
-  alinhada ao eixo da roda. O chassi visível tem raio 0,18 m, menor que a borda
-  interna da roda (0,21 m), então as rodas não se sobrepõem ao corpo. O
+- **Rodas encostadas no chassi, sem clipping:** bitola de 0,46 m e colisão
+  cilíndrica alinhada ao eixo da roda. O chassi visível tem raio 0,21 m, que é
+  exatamente a face interna da roda (centro 0,23 m − meia largura 0,02 m):
+  as rodas não se sobrepõem ao corpo e não fica vão visível entre eles. O
   contorno circular total do robô é dado pelas rodas (0,25 m); o Nav2 planeja
   com `robot_radius = 0.24`. Um raio de planejamento maior que o corpo
   (usávamos 0,30) cria uma faixa "letal" artificial onde o robô cabe
