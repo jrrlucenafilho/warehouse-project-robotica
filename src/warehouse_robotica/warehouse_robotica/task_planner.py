@@ -399,10 +399,18 @@ class TaskPlannerNode(Node):
         name = event.get("event")
         if name == "STARTED":
             self.ctx.started = True
+        elif name == "ARRIVED":
+            self.get_logger().info(
+                "[MISSAO] Evento ARRIVED do avaliador: estacao=%s distancia=%.2f m"
+                % (event.get("station"), float(event.get("distance_m", 0.0)))
+            )
         elif name == "TASK_COMPLETED":
             task_id = event.get("task_id")
             if task_id:
                 self.ctx.completed.add(task_id)
+                self.get_logger().info(
+                    "[MISSAO] Evento TASK_COMPLETED do avaliador: %s" % task_id
+                )
         elif name == "DYNAMIC_CHANGE":
             self.get_logger().info(
                 "Evento dinamico: estacao bloqueada=%s. Replanejando..."
@@ -873,7 +881,8 @@ class NavigateToStation(RosBehaviour):
             # keep chasing the tighter Nav2 goal once ARRIVED has been emitted.
             self.log(
                 "info",
-                "[MISSAO] CHEGOU em %s para a tarefa %s (distancia %.2f m)"
+                "[MISSAO] CHEGOU em %s para a tarefa %s (distancia %.2f m); "
+                "cancelando o goal do Nav2"
                 % (
                     self.station,
                     self.task["id"],
