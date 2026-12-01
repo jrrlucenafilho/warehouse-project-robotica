@@ -13,6 +13,10 @@ if [ ! -f "$WS/install/setup.bash" ]; then
   exit 1
 fi
 
+# Run from the workspace root so relative maps/logs and the default arguments
+# resolve consistently no matter where the script was called from.
+cd "$WS"
+
 # shellcheck disable=SC1090
 source "$WS/install/setup.bash"
 exec ros2 launch warehouse_robotica solution.launch.py "$@"
