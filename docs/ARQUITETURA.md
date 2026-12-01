@@ -165,5 +165,9 @@ o flag `blocked_navigation_attempt`, que zera os 6 pontos de replanejamento.
 - O planejador usa distância euclidiana (a mesma métrica do avaliador), não o
   custo real do NavFn. Em versões futuras, pode-se usar uma matriz de custos
   pré-computada.
-- A câmera de profundidade e a IMU estão publicando dados, mas ainda não são
-  usadas na tomada de decisão.
+- A câmera de profundidade está com o sensor Gazebo desativado por padrão
+  (o link visual permanece); a IMU publica dados, mas ainda não é usada na
+  tomada de decisão.
+- O supervisor de obstáculos dinâmicos para o robô quando um carrinho/tambor
+  chega a menos de 1,0 m e recua 1,2 s se ficar sem progresso por 8 s. Isso
+  evita que o obstáculo cinemático empurre o robô contra estantes.

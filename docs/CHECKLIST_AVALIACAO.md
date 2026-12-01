@@ -58,5 +58,5 @@ no repositório original, um por correção, com reprodução e teste.
 | Nav2 configurado para navegação autônoma | ✅ `config/nav2_params.yaml` |
 | Árvore de comportamentos para planejamento de tarefa | ✅ `task_planner.py` + `py_trees` |
 | Executar com incertezas (ruído/ movimento) | ✅ AMCL + odometria por encoder + ruído no LiDAR |
-| Funcionalidades adicionais | ✅ robô diferencial próprio, câmera de profundidade, IMU |
+| Funcionalidades adicionais | ✅ robô diferencial próprio, LiDAR 2D, IMU e câmera (visual/opcional) |
 | Não alterar o repositório original | ✅ checksums em `docs/checksums_original.sha256` |

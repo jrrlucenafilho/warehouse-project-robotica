@@ -24,7 +24,7 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -43,8 +43,22 @@ def generate_launch_description():
     pkg_share = get_package_share_directory("warehouse_robotica")
 
     robot_name = LaunchConfiguration("robot_name")
-    use_sim_time = LaunchConfiguration("use_sim_time")
+    # Do not reuse the name "use_sim_time": arena.launch.py injects
+    # use_sim_time:=False into the AWS Gazebo include, and launch
+    # configurations are global.  A separate name keeps Nav2/robot/planner
+    # on simulation time.
+    sim_time = LaunchConfiguration("sim_time")
     start_rviz = LaunchConfiguration("start_rviz")
+    # The AWS warehouse launch evaluates `headless` with PythonExpression
+    # (`not <value>`), so it needs a Python literal (True/False).  Normalise the
+    # user input here so both `headless:=true` and `headless:=True` work.
+    headless = PythonExpression(
+        [
+            "'",
+            LaunchConfiguration("headless"),
+            "'.strip().lower() in ('true', '1', 'yes')",
+        ]
+    )
 
     arena = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -53,7 +67,7 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration("launch_arena")),
         launch_arguments={
             "robot_name": robot_name,
-            "headless": LaunchConfiguration("headless"),
+            "headless": headless,
             "start_rviz": "False",
             "arrival_tolerance": LaunchConfiguration("arrival_tolerance"),
             "max_time_sec": LaunchConfiguration("max_time_sec"),
@@ -71,7 +85,7 @@ def generate_launch_description():
             "y": LaunchConfiguration("y"),
             "z": LaunchConfiguration("z"),
             "yaw": LaunchConfiguration("yaw"),
-            "use_sim_time": use_sim_time,
+            "use_sim_time": sim_time,
         }.items(),
     )
 
@@ -81,8 +95,8 @@ def generate_launch_description():
         ),
         launch_arguments={
             "map": LaunchConfiguration("map"),
-            "params_file": LaunchConfiguration("params_file"),
-            "use_sim_time": use_sim_time,
+            "params_file": LaunchConfiguration("nav2_params_file"),
+            "use_sim_time": sim_time,
             "autostart": "true",
         }.items(),
     )
@@ -96,7 +110,7 @@ def generate_launch_description():
             {
                 "robot_name": robot_name,
                 "auto_start": LaunchConfiguration("auto_start"),
-                "use_sim_time": use_sim_time,
+                "use_sim_time": sim_time,
                 "nav2_action": "navigate_to_pose",
             }
         ],
@@ -117,15 +131,15 @@ def generate_launch_description():
             DeclareLaunchArgument("launch_arena", default_value="true"),
             DeclareLaunchArgument("headless", default_value="False"),
             DeclareLaunchArgument("start_rviz", default_value="True"),
-            DeclareLaunchArgument("use_sim_time", default_value="true"),
+            DeclareLaunchArgument("sim_time", default_value="true"),
             DeclareLaunchArgument("auto_start", default_value="true"),
             DeclareLaunchArgument("x", default_value="0.0"),
-            DeclareLaunchArgument("y", default_value="0.0"),
+            DeclareLaunchArgument("y", default_value="-0.8"),
             DeclareLaunchArgument("z", default_value="0.02"),
             DeclareLaunchArgument("yaw", default_value="0.0"),
             DeclareLaunchArgument("map", default_value=_default_map()),
             DeclareLaunchArgument(
-                "params_file",
+                "nav2_params_file",
                 default_value=os.path.join(pkg_share, "config", "nav2_params.yaml"),
             ),
             DeclareLaunchArgument("arrival_tolerance", default_value="0.65"),
@@ -135,8 +149,8 @@ def generate_launch_description():
             # Gazebo needs a few seconds before /spawn_entity exists; the spawn
             # node waits for the service anyway, so a short delay is enough.
             TimerAction(period=3.0, actions=[robot]),
-            TimerAction(period=8.0, actions=[nav2]),
-            TimerAction(period=12.0, actions=[planner]),
-            TimerAction(period=14.0, actions=[rviz]),
+            TimerAction(period=12.0, actions=[nav2]),
+            TimerAction(period=16.0, actions=[planner]),
+            TimerAction(period=18.0, actions=[rviz]),
         ]
     )

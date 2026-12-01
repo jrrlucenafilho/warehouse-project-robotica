@@ -56,3 +56,6 @@ Thumbs.db
 *.sqlite3
 *.png.tmp
 *.pgm.tmp
+
+# External simulation world (clone into src/ - not part of this project)
+src/aws_robomaker_small_warehouse_world/

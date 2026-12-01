@@ -29,7 +29,7 @@ def generate_launch_description():
         [
             DeclareLaunchArgument("robot_name", default_value="student_robot"),
             DeclareLaunchArgument("x", default_value="0.0"),
-            DeclareLaunchArgument("y", default_value="0.0"),
+            DeclareLaunchArgument("y", default_value="-0.8"),
             DeclareLaunchArgument("z", default_value="0.02"),
             DeclareLaunchArgument("yaw", default_value="0.0"),
             DeclareLaunchArgument("use_sim_time", default_value="true"),

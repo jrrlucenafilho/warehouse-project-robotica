@@ -11,10 +11,11 @@ O repositório contém:
   diferencial, a configuração do Nav2 e o planejador de tarefas baseado em
   árvore de comportamentos.
 
-> **Meta de pontuação:** 30/30. A solução cobre os cinco critérios do avaliador
-> (planejamento, eficiência de sequência, execução, replanejamento dinâmico e
-> eficiência temporal). A pontuação real da última execução deve ser preenchida
-> na seção [Pontuação](#8-pontuação-e-vídeo).
+> **Resultado da última execução:** **29,43/30** (tempo 113,5 s), com 7/7
+> tarefas concluídas, plano inicial e dinâmico válidos, `replan_ack`
+> reconhecido e nenhuma tentativa de navegar para `PACK_A` bloqueada.
+> A única perda foi temporal (2,43/3), porque a execução levou 113,5 s dos
+> 600 s disponíveis. Detalhes na seção [Pontuação](#8-pontuação-e-vídeo).
 
 ---
 
@@ -127,9 +128,9 @@ Argumentos úteis:
 | `headless` | `False` | executa sem a janela do Gazebo |
 | `start_rviz` | `True` | abre o RViz com mapa, robô, LiDAR e marcadores |
 | `auto_start` | `true` | chama `/challenge04/start` sozinho |
-| `x`, `y`, `yaw` | `0`, `0`, `0` | pose inicial do robô (HOME) |
+| `x`, `y`, `yaw` | `0`, `-0.8`, `0` | pose inicial do robô (à frente do marcador HOME) |
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
-| `params_file` | `config/nav2_params.yaml` | parâmetros do Nav2 |
+| `nav2_params_file` | `config/nav2_params.yaml` | parâmetros do Nav2 |
 | `arrival_tolerance` | `0.65` | tolerância do avaliador |
 | `max_time_sec` | `600.0` | tempo máximo da prova |
 | `dynamic_event_delay_sec` | `45.0` | atraso do evento dinâmico |
@@ -173,9 +174,12 @@ source install/setup.bash
 - Chassi diferencial com duas rodas motrizes e duas casters.
 - Plugin `libgazebo_ros_diff_drive.so` (`/cmd_vel`, `/odom`, TF `odom`).
 - LiDAR 2D de 720 raios, 12 m, ruído gaussiano de 1 cm, no tópico `/scan`.
-- Câmera de profundidade `libgazebo_ros_camera.so` em `/camera/...`
-  (`image_raw`, `depth/image_raw`, `points`).
+- Câmera de profundidade opcional (o sensor Gazebo fica desativado por padrão
+  para não comprometer o tempo real; o link visual `camera_link` permanece).
 - IMU em `/imu` para fusão/extensão futura.
+- Rodas com colisão esférica e casters elevados 5 mm: garante que as rodas
+  fiquem carregadas e tracionem (no Gazebo Classic o contato de cilindro é
+  instável e os casters podiam sustentar o robô sem tração).
 - Odometria por encoders (`odometry_source=0`), corrigida pelo AMCL.
 
 ### 4.2 Nav2 (`config/nav2_params.yaml`)
@@ -201,6 +205,11 @@ source install/setup.bash
   `ARRIVED` do avaliador (pose real no Gazebo), não pela pose do AMCL.
 - **Segurança:** nenhuma navegação é enviada para estação bloqueada depois do
   evento dinâmico; o goal do Nav2 é cancelado imediatamente.
+- **Supervisor de obstáculos dinâmicos:** quando um carrinho/tambor chega a
+  menos de 1,0 m, o goal do Nav2 é cancelado e o robô espera a passagem antes
+  de retomar. Isso evita que o obstáculo cinemático empurre o robô contra uma
+  estante (o que travava o DWB e causava a trepidação). Se o robô ficar sem
+  progresso por 8 s, ele recua 1,2 s e tenta novamente.
 
 ### 4.4 Árvore de comportamentos
 
@@ -233,7 +242,7 @@ Sequence Task[Tn]
 | Prática / competência | Onde aparece na solução |
 |---|---|
 | Modelagem URDF e TF | robô diferencial, frame `base_footprint → base_link → laser` |
-| Sensores e simulação | LiDAR 2D, câmera de profundidade, IMU, plugins Gazebo |
+| Sensores e simulação | LiDAR 2D, IMU e câmera (link visual/opcional), plugins Gazebo |
 | Localização e mapas | AMCL + mapa 005 do armazém |
 | Navegação autônoma | Nav2, costmaps, NavFn, DWB, recuperações |
 | Árvore de comportamentos | planejador de tarefas e `bt_navigator` do Nav2 |
@@ -284,10 +293,10 @@ Observações:
 
 - O plano inicial é submetido **antes** do Nav2 terminar de ativar. Assim os 8
   pontos de planejamento ficam garantidos mesmo se a pilha de navegação demorar.
-- A rota inicial ótima a partir de `HOME` tem cerca de **14,9 m**; o plano
-  dinâmico completo, cerca de **20,7 m**.
-- Uma execução sem falhas deve ficar na faixa **29–30/30**. O valor real deve ser
-  copiado de `/challenge04/get_score` para a seção seguinte.
+- A rota inicial ótima a partir da pose de partida (`0, -0.8`) foi de
+  **14,79 m**; o plano dinâmico, refeito da pose do evento, ficou em **8,58 m**.
+- Execução validada em 01/12/2026: **29,43/30** em 113,47 s. A perda de
+  0,57 ponto é apenas a parcela temporal (2,43/3).
 
 ---
 
@@ -316,6 +325,16 @@ python3 -c "import yaml; yaml.safe_load(open('src/warehouse_robotica/config/nav2
 ./scripts/verify_challenge_unmodified.sh
 ```
 
+Validação de integração (01/12/2026, Gazebo + Nav2 + avaliador):
+
+```bash
+ros2 launch warehouse_robotica solution.launch.py
+ros2 service call /challenge04/get_score std_srvs/srv/Trigger "{}"
+```
+
+Resultado: **29,43/30**, 7/7 tarefas, 113,47 s, sem tentativa de navegar para
+`PACK_A` após o evento dinâmico.
+
 ---
 
 ## 8. Pontuação e vídeo
@@ -324,10 +343,13 @@ python3 -c "import yaml; yaml.safe_load(open('src/warehouse_robotica/config/nav2
 
 | Item | Valor |
 |---|---|
-| Data da execução | `dd/mm/aaaa` |
-| Pontuação final (`/challenge04/get_score`) | `__ / 30` |
-| Link do vídeo | `https://...` |
-| Tempo de execução | `__ s` |
+| Data da execução | 01/12/2026 |
+| Pontuação final (`/challenge04/get_score`) | **29,43 / 30** |
+| Link do vídeo | _a preencher após a gravação_ |
+| Tempo de execução | 113,47 s |
+| Tarefas concluídas | 7/7 (T1–T7) |
+| Plano inicial / dinâmico | válidos (ratio 1,000) |
+| `blocked_navigation_attempt` | `false` |
 
 Roteiro sugerido para o vídeo (3–5 min):
 

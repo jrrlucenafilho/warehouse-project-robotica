@@ -27,7 +27,7 @@ import py_trees
 import rclpy
 from action_msgs.msg import GoalStatus
 from gazebo_msgs.msg import ModelStates
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist
 from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -146,7 +146,9 @@ class Nav2Bridge:
         goal = NavigateToPose.Goal()
         pose = PoseStamped()
         pose.header.frame_id = "map"
-        pose.header.stamp = self.node.get_clock().now().to_msg()
+        # Leave the stamp at zero: Nav2 then uses the latest available
+        # map->odom transform.  Using the wall clock here would make the goal
+        # look "too old" against the simulation-time TF published by AMCL.
         pose.pose.position.x = float(x)
         pose.pose.position.y = float(y)
         pose.pose.position.z = 0.0
@@ -194,6 +196,9 @@ class MissionContext:
         self.dynamic_plan_accepted = False
         self.replan_acknowledged = False
         self.plan: List[str] = []
+        self.dynamic_obstacles = {}
+        self.last_progress_xy = None
+        self.last_progress_time = 0.0
 
         self.auto_start = bool(node.get_parameter("auto_start").value)
         self.startup_delay = float(node.get_parameter("startup_delay_sec").value)
@@ -204,6 +209,11 @@ class MissionContext:
         self.max_nav_retries = int(node.get_parameter("max_navigation_retries").value)
         self.max_plan_retries = int(node.get_parameter("max_plan_retries").value)
         self.require_nav2 = bool(node.get_parameter("require_nav2").value)
+        self.safety_enabled = bool(node.get_parameter("safety_enabled").value)
+        self.safety_radius = float(node.get_parameter("safety_radius").value)
+        self.stuck_timeout = float(node.get_parameter("stuck_timeout_sec").value)
+        self.backup_time = float(node.get_parameter("backup_time_sec").value)
+        self.backup_speed = float(node.get_parameter("backup_speed").value)
 
         yaw_overrides = json.loads(str(node.get_parameter("station_yaws").value or "{}"))
         self.station_yaws = dict(DEFAULT_STATION_YAWS)
@@ -226,7 +236,52 @@ class MissionContext:
         msg = String()
         msg.data = json.dumps(payload, ensure_ascii=False)
         self.node.command_pub.publish(msg)
-        self.node.get_logger().info("CMD -> %s", msg.data)
+        self.node.get_logger().info("CMD -> %s" % msg.data)
+
+    def send_velocity(self, linear_x: float, angular_z: float = 0.0) -> None:
+        msg = Twist()
+        msg.linear.x = float(linear_x)
+        msg.angular.z = float(angular_z)
+        self.node.cmd_vel_pub.publish(msg)
+
+    def stop_velocity(self) -> None:
+        self.send_velocity(0.0, 0.0)
+
+    def nearest_dynamic_distance(self) -> float:
+        if self.robot_xy is None or not self.dynamic_obstacles:
+            return float("inf")
+        x, y = self.robot_xy
+        return min(
+            math.hypot(px - x, py - y)
+            for px, py in self.dynamic_obstacles.values()
+        )
+
+    def is_dynamic_obstacle_close(self) -> bool:
+        return self.safety_enabled and self.nearest_dynamic_distance() < self.safety_radius
+
+    def note_progress(self) -> None:
+        if self.robot_xy is None:
+            return
+        if self.last_progress_xy is None:
+            self.last_progress_xy = self.robot_xy
+            self.last_progress_time = time.monotonic()
+            return
+        if math.hypot(
+            self.robot_xy[0] - self.last_progress_xy[0],
+            self.robot_xy[1] - self.last_progress_xy[1],
+        ) > 0.15:
+            self.last_progress_xy = self.robot_xy
+            self.last_progress_time = time.monotonic()
+
+    def reset_progress(self) -> None:
+        self.last_progress_xy = self.robot_xy
+        self.last_progress_time = time.monotonic()
+
+    def is_stuck(self) -> bool:
+        return (
+            self.last_progress_time > 0.0
+            and time.monotonic() - self.last_progress_time > self.stuck_timeout
+        )
 
     def events_since(self, since: float, name: Optional[str] = None, **filters):
         for event in self.events:
@@ -263,6 +318,12 @@ class TaskPlannerNode(Node):
     def __init__(self):
         super().__init__("warehouse_task_planner")
 
+        # Nav2 and Gazebo use simulation time.  Declaring the standard
+        # parameter here makes node.get_clock() follow /clock, so goal stamps
+        # are compatible with the map->odom transform published by AMCL.
+        if not self.has_parameter("use_sim_time"):
+            self.declare_parameter("use_sim_time", True)
+
         self.declare_parameter("robot_name", "student_robot")
         self.declare_parameter("auto_start", True)
         self.declare_parameter("tick_rate", 10.0)
@@ -276,6 +337,11 @@ class TaskPlannerNode(Node):
         self.declare_parameter("require_nav2", True)
         self.declare_parameter("nav2_action", "navigate_to_pose")
         self.declare_parameter("station_yaws", "{}")
+        self.declare_parameter("safety_enabled", True)
+        self.declare_parameter("safety_radius", 1.0)
+        self.declare_parameter("stuck_timeout_sec", 8.0)
+        self.declare_parameter("backup_time_sec", 1.2)
+        self.declare_parameter("backup_speed", -0.15)
 
         self.robot_name = str(self.get_parameter("robot_name").value)
         self.node_start = time.monotonic()
@@ -288,6 +354,7 @@ class TaskPlannerNode(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self.command_pub = self.create_publisher(String, "/challenge04/commands", 50)
+        self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.create_subscription(String, "/challenge04/mission", self._mission_cb, latched)
         self.create_subscription(String, "/challenge04/events", self._event_cb, 100)
         self.create_subscription(String, "/challenge04/score", self._score_cb, 10)
@@ -309,7 +376,7 @@ class TaskPlannerNode(Node):
         try:
             mission = json.loads(msg.data)
         except Exception as exc:
-            self.get_logger().warning("Missao JSON invalida: %s", exc)
+            self.get_logger().warning("Missao JSON invalida: %s" % exc)
             return
         self.ctx.mission = mission
         self.ctx.completed |= set(mission.get("completed_tasks") or [])
@@ -322,7 +389,7 @@ class TaskPlannerNode(Node):
         try:
             event = json.loads(msg.data)
         except Exception as exc:
-            self.get_logger().warning("Evento JSON invalido: %s", exc)
+            self.get_logger().warning("Evento JSON invalido: %s" % exc)
             return
         event["_monotonic"] = time.monotonic()
         self.ctx.events.append(event)
@@ -338,8 +405,8 @@ class TaskPlannerNode(Node):
                 self.ctx.completed.add(task_id)
         elif name == "DYNAMIC_CHANGE":
             self.get_logger().info(
-                "Evento dinamico: estacao bloqueada=%s. Replanejando...",
-                event.get("blocked_station"),
+                "Evento dinamico: estacao bloqueada=%s. Replanejando..."
+                % event.get("blocked_station")
             )
             # A new event invalidates any previous dynamic acknowledgement.
             self.ctx.dynamic_plan_accepted = False
@@ -351,7 +418,7 @@ class TaskPlannerNode(Node):
             self.ctx.reset_runtime()
         elif name == "FINISHED":
             self.ctx.finished = True
-            self.get_logger().info("Avaliador finalizou a prova: %s", event.get("score"))
+            self.get_logger().info("Avaliador finalizou a prova: %s" % event.get("score"))
 
     def _score_cb(self, msg: String):
         try:
@@ -368,6 +435,12 @@ class TaskPlannerNode(Node):
         pose = msg.pose[index]
         self.ctx.robot_xy = (float(pose.position.x), float(pose.position.y))
         self.ctx.robot_yaw = _quaternion_to_yaw(pose.orientation)
+        self.ctx.dynamic_obstacles = {
+            name: (float(p.position.x), float(p.position.y))
+            for name, p in zip(msg.name, msg.pose)
+            if name.startswith("challenge04_dynamic_")
+        }
+        self.ctx.note_progress()
 
     # ------------------------------------------------------------------
     # Helpers used by the tree
@@ -393,7 +466,29 @@ class RosBehaviour(py_trees.behaviour.Behaviour):
         self.ctx = ctx
 
     def log(self, level: str, message: str, *args):
-        getattr(self.ctx.node.get_logger(), level)(message, *args)
+        # rclpy's RcutilsLogger does not accept printf-style positional
+        # arguments, so format the message before forwarding it.  It also keys
+        # its internal context by (file, line); dispatching through separate
+        # helper methods keeps one severity per call site.
+        if args:
+            message = message % args
+        if level == "info":
+            self._log_info(message)
+        elif level == "warning":
+            self._log_warning(message)
+        elif level == "error":
+            self._log_error(message)
+        else:
+            self._log_info(message)
+
+    def _log_info(self, message: str):
+        self.ctx.node.get_logger().info(message)
+
+    def _log_warning(self, message: str):
+        self.ctx.node.get_logger().warning(message)
+
+    def _log_error(self, message: str):
+        self.ctx.node.get_logger().error(message)
 
 
 class WaitForSystem(RosBehaviour):
@@ -713,6 +808,10 @@ class NavigateToStation(RosBehaviour):
         self.nav_done_at = None
         self.retries = 0
         self.next_retry_at = 0.0
+        self.paused = False
+        self.pause_started = 0.0
+        self.recovering_until = 0.0
+        self.timeout_recoveries = 0
 
     def initialise(self):
         ctx = self.ctx
@@ -720,6 +819,11 @@ class NavigateToStation(RosBehaviour):
         self.nav_done_at = None
         self.retries = 0
         self.next_retry_at = 0.0
+        self.paused = False
+        self.pause_started = 0.0
+        self.recovering_until = 0.0
+        self.timeout_recoveries = 0
+        ctx.reset_progress()
         mission = ctx.mission or {}
         self.blocked = self.station in set(mission.get("blocked_stations") or [])
         self.nav_sent = False
@@ -767,7 +871,60 @@ class NavigateToStation(RosBehaviour):
             # The evaluator validates a 0.65 m radius, so there is no reason to
             # keep chasing the tighter Nav2 goal once ARRIVED has been emitted.
             ctx.nav2.cancel()
+            ctx.stop_velocity()
             return Status.SUCCESS
+
+        # Safety supervisor: the evaluator's carts are kinematic and can push
+        # the robot into shelves.  Stop before entering their corridor and
+        # resume as soon as they are far enough away.
+        if ctx.is_dynamic_obstacle_close():
+            if not self.paused:
+                ctx.nav2.cancel()
+                ctx.stop_velocity()
+                self.paused = True
+                self.pause_started = time.monotonic()
+                self.log(
+                    "warning",
+                    "Obstaculo dinamico a %.2f m de %s; aguardando passagem."
+                    % (ctx.nearest_dynamic_distance(), self.station),
+                )
+            return Status.RUNNING
+
+        if self.paused:
+            self.paused = False
+            self.start_time += time.monotonic() - self.pause_started
+            ctx.reset_progress()
+            self.log("info", "Caminho livre; retomando navegacao para %s." % self.station)
+            self._start_navigation()
+            return Status.RUNNING
+
+        # If the robot is pinned against an obstacle, DWB keeps producing
+        # zero/oscillating trajectories (the visible trembling).  Back up a
+        # little, then retry the goal.
+        if self.recovering_until > 0.0:
+            if time.monotonic() < self.recovering_until:
+                ctx.send_velocity(ctx.backup_speed, 0.0)
+                return Status.RUNNING
+            ctx.stop_velocity()
+            self.recovering_until = 0.0
+            self.start_time = time.monotonic()
+            self.nav_done_at = None
+            ctx.reset_progress()
+            self.log("info", "Recuperacao concluida; retomando %s." % self.station)
+            self._start_navigation()
+            return Status.RUNNING
+
+        if ctx.require_nav2 and ctx.nav2.ready() and ctx.is_stuck():
+            self.log(
+                "warning",
+                "Sem progresso rumo a %s; recuando antes de tentar novamente."
+                % self.station,
+            )
+            ctx.nav2.cancel()
+            self.recovering_until = time.monotonic() + ctx.backup_time
+            ctx.send_velocity(ctx.backup_speed, 0.0)
+            ctx.reset_progress()
+            return Status.RUNNING
 
         rejected = ctx.latest_event(self.start_time, "NAVIGATION_REJECTED", station=self.station)
         if rejected is not None:
@@ -798,8 +955,21 @@ class NavigateToStation(RosBehaviour):
             return Status.RUNNING
 
         if time.monotonic() - self.start_time > ctx.navigate_timeout:
+            if self.timeout_recoveries < 2:
+                self.timeout_recoveries += 1
+                self.log(
+                    "warning",
+                    "Timeout de navegacao para %s; recuando e tentando de novo."
+                    % self.station,
+                )
+                ctx.nav2.cancel()
+                self.recovering_until = time.monotonic() + ctx.backup_time
+                ctx.send_velocity(ctx.backup_speed, 0.0)
+                ctx.reset_progress()
+                return Status.RUNNING
             self.log("error", "Timeout de navegacao para %s.", self.station)
             ctx.nav2.cancel()
+            ctx.stop_velocity()
             return Status.FAILURE
 
         return Status.RUNNING
@@ -807,6 +977,7 @@ class NavigateToStation(RosBehaviour):
     def terminate(self, new_status):
         if new_status != Status.SUCCESS:
             self.ctx.nav2.cancel()
+            self.ctx.stop_velocity()
 
 
 class CompleteTask(RosBehaviour):
@@ -821,8 +992,8 @@ class CompleteTask(RosBehaviour):
     def initialise(self):
         self.start_time = time.monotonic()
         self.sent = False
-        if self.task["id"] in self.ctx.completed:
-            return
+        # Always ask the evaluator.  If the task was completed by an earlier
+        # attempt it replies ``already_completed``, which is treated as success.
         self.ctx.send_command({"action": "complete", "task_id": self.task["id"]})
         self.sent = True
 
@@ -867,8 +1038,13 @@ class ExecuteTasks(RosBehaviour):
         self.index = 0
         self.task_retries = {}
         ctx = self.ctx
-        self.task_ids = [tid for tid in ctx.plan if tid not in ctx.completed]
-        self.log("info", "Executando plano: %s", self.task_ids)
+        self.task_ids = list(ctx.plan)
+        self.log(
+            "info",
+            "Executando plano: %s (concluidas: %s)",
+            self.task_ids,
+            sorted(ctx.completed),
+        )
 
     def _build_child(self, task: dict):
         sequence = py_trees.composites.Sequence(
@@ -897,10 +1073,6 @@ class ExecuteTasks(RosBehaviour):
         # if Nav2 takes a long time to activate).
         if ctx.require_nav2 and not ctx.nav2.ready():
             return Status.RUNNING
-
-        # Skip tasks completed by an earlier attempt/order.
-        while self.index < len(self.task_ids) and self.task_ids[self.index] in ctx.completed:
-            self.index += 1
 
         if self.index >= len(self.task_ids):
             self.log("info", "Todas as tarefas do plano atual foram concluidas.")

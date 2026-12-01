@@ -25,7 +25,7 @@ mostre os logs salvos. Nunca reinicie o computador durante a apresentação.
   tempo.
 - Estrutura do repositório: pacote original intacto + pacote da solução.
 - Diagrama de nós e TF (`docs/ARQUITETURA.md`).
-- Escolha do robô diferencial: URDF próprio, LiDAR 2D, câmera de profundidade,
+- Escolha do robô diferencial: URDF próprio, LiDAR 2D, IMU e câmera (visual/opcional),
   IMU, odometria por encoders.
 
 ## Bloco 2 — Robô e Nav2 (3 min) — Integrante B
