@@ -134,7 +134,7 @@ def generate_launch_description():
             DeclareLaunchArgument("sim_time", default_value="true"),
             DeclareLaunchArgument("auto_start", default_value="true"),
             DeclareLaunchArgument("x", default_value="0.0"),
-            DeclareLaunchArgument("y", default_value="-0.8"),
+            DeclareLaunchArgument("y", default_value="0.0"),
             DeclareLaunchArgument("z", default_value="0.02"),
             DeclareLaunchArgument("yaw", default_value="0.0"),
             DeclareLaunchArgument("map", default_value=_default_map()),

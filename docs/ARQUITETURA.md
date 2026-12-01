@@ -168,8 +168,6 @@ o flag `blocked_navigation_attempt`, que zera os 6 pontos de replanejamento.
 - A câmera de profundidade está com o sensor Gazebo desativado por padrão
   (o link visual permanece); a IMU publica dados, mas ainda não é usada na
   tomada de decisão.
-- O supervisor preditivo de obstáculos dinâmicos usa posição/velocidade dos
-  carrinhos e a velocidade do robô para estimar a aproximação máxima em 2,5 s;
-  só para quando a colisão prevista fica abaixo de 0,95 m (raio imediato de
-  0,65 m). Se ficar 8 s sem progresso, recua 1,2 s. Isso evita que o obstáculo
-  cinemático empurre o robô contra estantes.
+- O supervisor de obstáculos dinâmicos para o robô quando um carrinho/tambor
+  chega a menos de 1,0 m e recua 1,2 s se ficar sem progresso por 8 s. Isso
+  evita que o obstáculo cinemático empurre o robô contra estantes.

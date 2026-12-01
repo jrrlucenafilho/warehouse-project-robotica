@@ -197,10 +197,6 @@ class MissionContext:
         self.replan_acknowledged = False
         self.plan: List[str] = []
         self.dynamic_obstacles = {}
-        self.dynamic_velocities = {}
-        self.robot_velocity = (0.0, 0.0)
-        self.last_sample_xy = None
-        self.last_sample_time = 0.0
         self.last_progress_xy = None
         self.last_progress_time = 0.0
 
@@ -215,8 +211,6 @@ class MissionContext:
         self.require_nav2 = bool(node.get_parameter("require_nav2").value)
         self.safety_enabled = bool(node.get_parameter("safety_enabled").value)
         self.safety_radius = float(node.get_parameter("safety_radius").value)
-        self.safety_margin = float(node.get_parameter("safety_margin").value)
-        self.safety_horizon = float(node.get_parameter("safety_horizon_sec").value)
         self.stuck_timeout = float(node.get_parameter("stuck_timeout_sec").value)
         self.backup_time = float(node.get_parameter("backup_time_sec").value)
         self.backup_speed = float(node.get_parameter("backup_speed").value)
@@ -262,39 +256,8 @@ class MissionContext:
             for px, py in self.dynamic_obstacles.values()
         )
 
-    def dynamic_conflict(self) -> bool:
-        """Predict whether a moving obstacle will collide in the next seconds.
-
-        The evaluator carts follow straight segments and publish their current
-        velocity.  Using the robot's measured velocity and a constant-velocity
-        prediction, we only stop when the *closest approach* is inside the
-        safety margin.  A cart that is close but moving away no longer blocks
-        the robot.
-        """
-        if not self.safety_enabled or self.robot_xy is None:
-            return False
-        rx, ry = self.robot_xy
-        rvx, rvy = self.robot_velocity
-        for name, (cx, cy) in self.dynamic_obstacles.items():
-            cvx, cvy = self.dynamic_velocities.get(name, (0.0, 0.0))
-            dx, dy = cx - rx, cy - ry
-            distance = math.hypot(dx, dy)
-            if distance < self.safety_radius:
-                return True
-            rel_vx = cvx - rvx
-            rel_vy = cvy - rvy
-            speed_sq = rel_vx * rel_vx + rel_vy * rel_vy
-            if speed_sq < 1e-6:
-                continue
-            # Time of closest approach; ignore obstacles already separating.
-            t = -(dx * rel_vx + dy * rel_vy) / speed_sq
-            if t < 0.20 or t > self.safety_horizon:
-                continue
-            px = dx + rel_vx * t
-            py = dy + rel_vy * t
-            if math.hypot(px, py) < self.safety_margin:
-                return True
-        return False
+    def is_dynamic_obstacle_close(self) -> bool:
+        return self.safety_enabled and self.nearest_dynamic_distance() < self.safety_radius
 
     def note_progress(self) -> None:
         if self.robot_xy is None:
@@ -375,9 +338,7 @@ class TaskPlannerNode(Node):
         self.declare_parameter("nav2_action", "navigate_to_pose")
         self.declare_parameter("station_yaws", "{}")
         self.declare_parameter("safety_enabled", True)
-        self.declare_parameter("safety_radius", 0.65)
-        self.declare_parameter("safety_margin", 0.95)
-        self.declare_parameter("safety_horizon_sec", 2.5)
+        self.declare_parameter("safety_radius", 1.0)
         self.declare_parameter("stuck_timeout_sec", 8.0)
         self.declare_parameter("backup_time_sec", 1.2)
         self.declare_parameter("backup_speed", -0.15)
@@ -398,9 +359,6 @@ class TaskPlannerNode(Node):
         self.create_subscription(String, "/challenge04/events", self._event_cb, 100)
         self.create_subscription(String, "/challenge04/score", self._score_cb, 10)
         self.create_subscription(ModelStates, "/gazebo/model_states", self._model_states_cb, 10)
-        self.create_subscription(
-            String, "/challenge04/dynamic_obstacles/state", self._dynamic_state_cb, 10
-        )
 
         self.start_client = self.create_client(Trigger, "/challenge04/start")
         self.get_mission_client = self.create_client(Trigger, "/challenge04/get_mission")
@@ -468,24 +426,6 @@ class TaskPlannerNode(Node):
         except Exception:
             return
 
-    def _dynamic_state_cb(self, msg: String):
-        try:
-            data = json.loads(msg.data)
-        except Exception:
-            return
-        for entity in data.get("entities", []):
-            name = entity.get("name")
-            if not name:
-                continue
-            self.ctx.dynamic_obstacles[name] = (
-                float(entity.get("x", 0.0)),
-                float(entity.get("y", 0.0)),
-            )
-            self.ctx.dynamic_velocities[name] = (
-                float(entity.get("vx", 0.0)),
-                float(entity.get("vy", 0.0)),
-            )
-
     def _model_states_cb(self, msg: ModelStates):
         try:
             index = msg.name.index(self.robot_name)
@@ -493,18 +433,8 @@ class TaskPlannerNode(Node):
             self.ctx.robot_xy = None
             return
         pose = msg.pose[index]
-        now = time.monotonic()
-        previous = self.ctx.robot_xy
-        previous_time = self.ctx.last_sample_time
         self.ctx.robot_xy = (float(pose.position.x), float(pose.position.y))
         self.ctx.robot_yaw = _quaternion_to_yaw(pose.orientation)
-        if previous is not None and now - previous_time > 1e-3:
-            self.ctx.robot_velocity = (
-                (self.ctx.robot_xy[0] - previous[0]) / (now - previous_time),
-                (self.ctx.robot_xy[1] - previous[1]) / (now - previous_time),
-            )
-        self.ctx.last_sample_xy = self.ctx.robot_xy
-        self.ctx.last_sample_time = now
         self.ctx.dynamic_obstacles = {
             name: (float(p.position.x), float(p.position.y))
             for name, p in zip(msg.name, msg.pose)
@@ -947,7 +877,7 @@ class NavigateToStation(RosBehaviour):
         # Safety supervisor: the evaluator's carts are kinematic and can push
         # the robot into shelves.  Stop before entering their corridor and
         # resume as soon as they are far enough away.
-        if ctx.dynamic_conflict():
+        if ctx.is_dynamic_obstacle_close():
             if not self.paused:
                 ctx.nav2.cancel()
                 ctx.stop_velocity()
@@ -955,7 +885,7 @@ class NavigateToStation(RosBehaviour):
                 self.pause_started = time.monotonic()
                 self.log(
                     "warning",
-                    "Colisao prevista (mais proximo a %.2f m); aguardando passagem rumo a %s."
+                    "Obstaculo dinamico a %.2f m de %s; aguardando passagem."
                     % (ctx.nearest_dynamic_distance(), self.station),
                 )
             return Status.RUNNING
