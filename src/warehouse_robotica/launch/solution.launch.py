@@ -48,7 +48,9 @@ def generate_launch_description():
     # configurations are global.  A separate name keeps Nav2/robot/planner
     # on simulation time.
     sim_time = LaunchConfiguration("sim_time")
-    start_rviz = LaunchConfiguration("start_rviz")
+    # Separate name: the arena include sets start_rviz:=False globally, so
+    # reusing that name would silently disable our RViz.
+    show_rviz = LaunchConfiguration("show_rviz")
     # The AWS warehouse launch evaluates `headless` with PythonExpression
     # (`not <value>`), so it needs a Python literal (True/False).  Normalise the
     # user input here so both `headless:=true` and `headless:=True` work.
@@ -122,7 +124,7 @@ def generate_launch_description():
         name="warehouse_rviz",
         output="screen",
         arguments=["-d", os.path.join(pkg_share, "rviz", "solution.rviz")],
-        condition=IfCondition(start_rviz),
+        condition=IfCondition(show_rviz),
     )
 
     return LaunchDescription(
@@ -130,7 +132,7 @@ def generate_launch_description():
             DeclareLaunchArgument("robot_name", default_value="student_robot"),
             DeclareLaunchArgument("launch_arena", default_value="true"),
             DeclareLaunchArgument("headless", default_value="False"),
-            DeclareLaunchArgument("start_rviz", default_value="True"),
+            DeclareLaunchArgument("show_rviz", default_value="True"),
             DeclareLaunchArgument("sim_time", default_value="true"),
             DeclareLaunchArgument("auto_start", default_value="true"),
             DeclareLaunchArgument("x", default_value="0.0"),

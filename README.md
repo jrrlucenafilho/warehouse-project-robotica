@@ -126,7 +126,7 @@ Argumentos úteis:
 | `robot_name` | `student_robot` | nome do modelo no Gazebo (não é namespace) |
 | `launch_arena` | `true` | inclui o `arena.launch.py` original |
 | `headless` | `False` | executa sem a janela do Gazebo |
-| `start_rviz` | `True` | abre o RViz com mapa, robô, LiDAR e marcadores |
+| `show_rviz` | `True` | abre o RViz com mapa, robô, LiDAR e marcadores |
 | `auto_start` | `true` | chama `/challenge04/start` sozinho |
 | `x`, `y`, `yaw` | `0`, `0`, `0` | pose inicial do robô (HOME) |
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
