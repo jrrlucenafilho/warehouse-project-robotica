@@ -11,10 +11,10 @@ O repositório contém:
   diferencial, a configuração do Nav2 e o planejador de tarefas baseado em
   árvore de comportamentos.
 
-> **Resultado da última execução:** **29,50/30** (tempo 87,8 s), com 7/7
+> **Resultado da última execução:** **29,60/30** (tempo 71,0 s), com 7/7
 > tarefas concluídas, plano inicial e dinâmico válidos, `replan_ack`
 > reconhecido e nenhuma tentativa de navegar para `PACK_A` bloqueada.
-> A única perda relevante foi temporal, porque a execução levou 87,8 s dos
+> A única perda relevante foi temporal, porque a execução levou 71,0 s dos
 > 600 s disponíveis. Detalhes na seção [Pontuação](#8-pontuação-e-vídeo).
 
 ---
@@ -376,7 +376,7 @@ ros2 topic hz /scan
 | Eficiência de sequência | 5 | primeira tarefa mais próxima + Held-Karp no restante (ratio previsto ≈0,98) |
 | Execução das operações | 8 | 7/7 tarefas, PICK antes de DELIVER, chegada validada pelo avaliador |
 | Replanejamento dinâmico | 6 | plano novo válido + `replan_ack` + nenhuma navegação para `PACK_A` |
-| Eficiência temporal | 3 | rota curta, velocidade 0,5 m/s, sem paradas desnecessárias |
+| Eficiência temporal | 3 | rota curta, velocidade 1,5 m/s, sem paradas desnecessárias |
 | **Total** | **30** | |
 
 Observações:
@@ -386,8 +386,8 @@ Observações:
 - O ratio previsto da rota fica em ≈0,98 no plano inicial e ≈0,99 no plano
   dinâmico; a diferença para 1,0 é o traçado mais intuitivo do vizinho mais
   próximo na primeira tarefa.
-- Execução validada em 01/12/2026: **29,50/30** em 87,84 s. A perda é apenas a
-  parcela temporal (2,56/3).
+- Execução validada em 01/12/2026: **29,60/30** em 71,03 s. A perda é apenas a
+  parcela temporal (2,64/3).
 
 ---
 
@@ -423,21 +423,21 @@ ros2 launch warehouse_robotica solution.launch.py
 ros2 service call /challenge04/get_score std_srvs/srv/Trigger "{}"
 ```
 
-Resultado: **29,50/30**, 7/7 tarefas, 87,84 s, sem tentativa de navegar para
+Resultado: **29,60/30**, 7/7 tarefas, 71,03 s, sem tentativa de navegar para
 `PACK_A` após o evento dinâmico.
 
 ---
 
 ## 8. Pontuação e vídeo
 
-> **Preencher após a execução de sucesso.**
+> **Execução validada; falta apenas o link do vídeo.**
 
 | Item | Valor |
 |---|---|
 | Data da execução | 01/12/2026 |
-| Pontuação final (`/challenge04/get_score`) | **29,50 / 30** (no instante do término) |
+| Pontuação final (`/challenge04/get_score`) | **29,60 / 30** (no instante do término) |
 | Link do vídeo | _a preencher após a gravação_ |
-| Tempo de execução | 87,84 s |
+| Tempo de execução | 71,03 s |
 | Tarefas concluídas | 7/7 (T1–T7) |
 | Plano inicial / dinâmico | válidos (ratios ≈0,98 / ≈0,99) |
 | `blocked_navigation_attempt` | `false` |

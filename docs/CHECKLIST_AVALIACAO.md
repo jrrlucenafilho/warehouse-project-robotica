@@ -27,7 +27,7 @@ entre os integrantes e demonstração ao vivo.
 | Eficiência de sequência | 5 | heurística do vizinho mais próximo; Held-Karp disponível em `planning_strategy:=optimal` | `planner.py`; testes `test_nearest_order_starts_at_closest_ready_task` |
 | Execução das operações | 8 | 7/7 tarefas; PICK antes de DELIVER; chegada validada | `ExecuteTasks`, `NavigateToStation`, `CompleteTask` |
 | Replanejamento dinâmico | 6 | missão fresca, novo plano, `replan_ack`, sem navegar para `PACK_A` | `SubmitDynamicPlan`; checagem `blocked_stations` |
-| Eficiência temporal | 3 | rota curta, 0,5 m/s, plano submetido cedo | `nav2_params.yaml`; `WaitForSystem`/`SubmitInitialPlan` |
+| Eficiência temporal | 3 | rota curta, 1,5 m/s, plano submetido cedo | `nav2_params.yaml`; `WaitForSystem`/`SubmitInitialPlan` |
 
 ### Como demonstrar cada critério ao vivo
 
