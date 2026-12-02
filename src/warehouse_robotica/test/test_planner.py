@@ -2,7 +2,6 @@
 
 import copy
 import itertools
-import math
 import unittest
 
 from warehouse_robotica.planner import (

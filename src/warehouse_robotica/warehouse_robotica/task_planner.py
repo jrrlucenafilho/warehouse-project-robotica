@@ -46,8 +46,6 @@ except ImportError:  # pragma: no cover - fallback below
 
 from warehouse_robotica.planner import (
     choose_order,
-    optimal_order,
-    pending_tasks,
     route_ratio,
     task_table,
 )
@@ -211,7 +209,6 @@ class Nav2Bridge:
         self.goal_handle = None
         self.state = self.IDLE
         self.succeeded = False
-        self.canceled = False
         self.status = None
         self.error = None
 
@@ -249,7 +246,6 @@ class Nav2Bridge:
             response = future.result()
             self.status = response.status
             self.succeeded = response.status == GoalStatus.STATUS_SUCCEEDED
-            self.canceled = response.status == GoalStatus.STATUS_CANCELED
         except Exception as exc:  # pragma: no cover - transport errors
             self.error = str(exc)
             self.succeeded = False
@@ -261,7 +257,6 @@ class Nav2Bridge:
         seq = self.goal_seq
         self.state = self.ACCEPTING
         self.succeeded = False
-        self.canceled = False
         self.error = None
         self.status = None
 
@@ -300,7 +295,6 @@ class Nav2Bridge:
         self.goal_handle = None
         self.state = self.IDLE
         self.succeeded = False
-        self.canceled = False
 
 
 class MissionContext:
@@ -332,7 +326,6 @@ class MissionContext:
         self.last_dodge = (0.0, 0.0, 0.0)
         self.last_course_correct = 0.0
         self.last_relocalize = 0.0
-        self.relocalize_count = 0
         self.broad_initial_pose_sent = False
         # Odometry is only used as a relative motion reference.  It never
         # replaces the LiDAR/map pose; it only tells us when AMCL and the
@@ -356,8 +349,6 @@ class MissionContext:
         self.map_obstacle_distance = None
         self.map_distance_grad_x = None
         self.map_distance_grad_y = None
-        self.scan_match_ratio = None
-        self.scan_through_ratio = None
         self.scan_match_checked_at = 0.0
         self.scan_match_last_log = 0.0
         self.scan_mismatch_count = 0
@@ -382,15 +373,10 @@ class MissionContext:
         self.rescan_started = 0.0
         self.rescan_accumulated = 0.0
         self.rescan_last_odom_yaw = 0.0
-        self.rescan_last_xy = None
-        self.rescan_stable_since = 0.0
         self.rescan_speed = float(node.get_parameter("rescan_speed").value)
         self.rescan_duration = float(node.get_parameter("rescan_duration_sec").value)
         if self.rescan_duration <= 0.0:
             self.rescan_duration = (2.0 * math.pi) / max(self.rescan_speed, 0.1)
-        self.rescan_min_duration = float(
-            node.get_parameter("rescan_min_duration_sec").value
-        )
         self.scan_match_enabled = bool(
             node.get_parameter("scan_match_enabled").value
         )
@@ -630,7 +616,6 @@ class MissionContext:
         if now - self.last_relocalize < self.relocalize_cooldown:
             return False
         self.last_relocalize = now
-        self.relocalize_count += 1
         self.nav2.cancel()
         self.stop_velocity()
         # Never run global AMCL reinitialization here: the warehouse shelves
@@ -1319,7 +1304,6 @@ class TaskPlannerNode(Node):
         self.declare_parameter("max_recovery_cycles", 3)
         self.declare_parameter("rescan_speed", 1.2)
         self.declare_parameter("rescan_duration_sec", 0.0)
-        self.declare_parameter("rescan_min_duration_sec", 1.5)
         self.declare_parameter("scan_match_enabled", True)
         self.declare_parameter("scan_match_mode", "through_wall")
         self.declare_parameter("scan_match_period_sec", 0.5)
@@ -1337,7 +1321,6 @@ class TaskPlannerNode(Node):
         self.declare_parameter("scan_match_range_m", 10.0)
 
         self.robot_name = str(self.get_parameter("robot_name").value)
-        self.node_start = time.monotonic()
         self.ctx = MissionContext(self)
 
         latched = QoSProfile(
@@ -1681,8 +1664,6 @@ class TaskPlannerNode(Node):
         if metrics is None:
             return
         ratio, inliers, inside, total, through, through_ratio = metrics
-        ctx.scan_match_ratio = ratio
-        ctx.scan_through_ratio = through_ratio
 
         # Continuous course correction (SLAM-style): when the scan does not
         # agree with the map, try to snap the pose onto the distance field
@@ -2181,7 +2162,6 @@ class NavigateToStation(RosBehaviour):
         self.station = task["station"]
         self.start_time = 0.0
         self.blocked = False
-        self.nav_sent = False
         self.nav_done_at = None
         self.retries = 0
         self.next_retry_at = 0.0
@@ -2214,7 +2194,6 @@ class NavigateToStation(RosBehaviour):
         ctx.reset_progress()
         mission = ctx.mission or {}
         self.blocked = self.station in set(mission.get("blocked_stations") or [])
-        self.nav_sent = False
         if self.blocked:
             self.log(
                 "error",
@@ -2230,7 +2209,6 @@ class NavigateToStation(RosBehaviour):
         x, y = float(station["x"]), float(station["y"])
         ctx.send_command({"action": "navigate", "station": self.station})
         ctx.nav2.send(x, y, ctx.station_yaw(self.station))
-        self.nav_sent = True
         self.nav_done_at = None
         self.log("info", "Navegando para %s (%.2f, %.2f).", self.station, x, y)
 
