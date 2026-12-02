@@ -331,6 +331,7 @@ class MissionContext:
         self.odom_speed_ref = None
         self.no_pause_until = 0.0
         self.last_approach = (0.0, 0.0, 0.0, 0.0)
+        self.approach_bearing = None
         self.last_dodge = (0.0, 0.0, 0.0)
         self.last_course_correct = 0.0
         self.last_relocalize = 0.0
@@ -537,6 +538,23 @@ class MissionContext:
     def lidar_obstacle_close(self) -> bool:
         return self.lidar_stop_enabled and self.scan_min_front < self.lidar_stop_distance
 
+    def nearest_bearing(self, msg, half_deg=120.0):
+        """Bearing (rad, robot frame) of the closest return in a sector."""
+        if msg is None or not msg.ranges or msg.angle_increment <= 0.0:
+            return None
+        half = int(math.radians(half_deg) / msg.angle_increment)
+        center = int((0.0 - msg.angle_min) / msg.angle_increment)
+        low = max(0, center - half)
+        high = min(len(msg.ranges), center + half + 1)
+        best = float("inf")
+        best_angle = None
+        for index in range(low, high):
+            value = msg.ranges[index]
+            if math.isfinite(value) and value >= msg.range_min and value < best:
+                best = value
+                best_angle = msg.angle_min + index * msg.angle_increment
+        return best_angle
+
     def obstacle_approaching(self) -> bool:
         """True when something external is closing on the robot quickly.
 
@@ -577,9 +595,14 @@ class MissionContext:
         closing_speed = (current - reference) / span
         own_speed = max(0.0, self.odom_speed)
         self.last_approach = (current, closing_speed, own_speed, self.odom_yaw_rate)
-        if reference - current < 0.25:
+        if reference - current < 0.20:
             return False
-        return closing_speed < -(own_speed + 0.35)
+        approaching = closing_speed < -(own_speed + 0.35)
+        if approaching:
+            bearing = self.nearest_bearing(self.last_scan, 120.0)
+            if bearing is not None:
+                self.approach_bearing = bearing
+        return approaching
 
     def dodge_command(self):
         """Velocity command that steers *around* the nearest obstacle.
@@ -613,6 +636,23 @@ class MissionContext:
         left = sector_min(75.0)
         right = sector_min(-75.0)
         self.last_dodge = (forward, left, right)
+        # The closure test recorded where the incoming object is; turn away
+        # from that bearing rather than picking a side by clearance alone.
+        bearing = self.approach_bearing
+        prefer_left = None
+        if bearing is not None:
+            prefer_left = bearing < 0.0  # obstacle on the right -> go left
+        if forward < 0.60:
+            if prefer_left is None:
+                prefer_left = left >= right
+            if prefer_left:
+                return (0.0, self.dodge_turn_rate)
+            return (0.0, -self.dodge_turn_rate)
+        if prefer_left is not None:
+            if prefer_left and left >= 0.50:
+                return (self.dodge_speed, self.dodge_turn_rate)
+            if not prefer_left and right >= 0.50:
+                return (self.dodge_speed, -self.dodge_turn_rate)
         if left >= right and left >= 0.50:
             return (self.dodge_speed, self.dodge_turn_rate)
         if right >= 0.50:
@@ -1375,10 +1415,10 @@ class TaskPlannerNode(Node):
         self.declare_parameter("station_yaws", "{}")
         self.declare_parameter("lidar_stop_enabled", True)
         self.declare_parameter("lidar_stop_distance", 0.45)
-        self.declare_parameter("approach_detect_range_m", 1.6)
-        self.declare_parameter("dodge_time_sec", 1.8)
-        self.declare_parameter("dodge_speed", 0.25)
-        self.declare_parameter("dodge_turn_rate", 0.7)
+        self.declare_parameter("approach_detect_range_m", 2.0)
+        self.declare_parameter("dodge_time_sec", 2.0)
+        self.declare_parameter("dodge_speed", 0.27)
+        self.declare_parameter("dodge_turn_rate", 0.9)
         self.declare_parameter("relocalize_cooldown_sec", 8.0)
         self.declare_parameter("stuck_timeout_sec", 8.0)
         self.declare_parameter("backup_time_sec", 2.0)
@@ -1729,9 +1769,18 @@ class TaskPlannerNode(Node):
             if math.isfinite(value) and value >= msg.range_min:
                 if value < all_min:
                     all_min = value
+        # Wider sector for the approach history: the cart crosses sideways.
+        wide_half = int(math.radians(90.0) / msg.angle_increment)
+        wide_lo = max(0, center - wide_half)
+        wide_hi = min(len(msg.ranges), center + wide_half + 1)
+        wide_best = float("inf")
+        for value in msg.ranges[wide_lo:wide_hi]:
+            if math.isfinite(value) and value >= msg.range_min:
+                if value < wide_best:
+                    wide_best = value
         now = time.monotonic()
         self.ctx.scan_min_all = all_min
-        self.ctx.scan_history.append((now, best))
+        self.ctx.scan_history.append((now, wide_best))
         while self.ctx.scan_history and now - self.ctx.scan_history[0][0] > 1.2:
             self.ctx.scan_history.popleft()
         self.ctx.last_scan = msg
