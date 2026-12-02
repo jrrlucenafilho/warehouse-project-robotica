@@ -1,7 +1,8 @@
 # ---------------------------------------------------------------------------
-# Local evaluation reports (kept out of the public project on purpose)
+# Local evaluation reports and session notes (kept out on purpose)
 # ---------------------------------------------------------------------------
 prs/
+docs/TRAJETORIA_DA_SESSAO.md
 
 # ---------------------------------------------------------------------------
 # ROS 2 / colcon workspace artefacts
