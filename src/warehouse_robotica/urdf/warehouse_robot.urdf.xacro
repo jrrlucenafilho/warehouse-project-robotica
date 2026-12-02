@@ -17,8 +17,6 @@
   <!-- Track narrow enough that the wheels stay inside the circular body when
        seen from above: wheel outer edge = 0.21 + 0.02 = 0.23 m < 0.24 m. -->
   <xacro:property name="wheel_separation" value="0.46"/>
-  <xacro:property name="chassis_length" value="0.42"/>
-  <xacro:property name="chassis_width" value="0.36"/>
   <xacro:property name="chassis_height" value="0.18"/>
   <!-- Chassis meets the inner face of the wheels exactly: wheel centre 0.23 m
        minus half width 0.02 m = 0.21 m.  Tangency avoids both clipping into the

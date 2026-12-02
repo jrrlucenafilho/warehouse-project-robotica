@@ -323,8 +323,6 @@ class MissionContext:
         self.dynamic_plan_accepted = False
         self.replan_acknowledged = False
         self.plan: List[str] = []
-        self.scan_min_front = float("inf")
-        self.scan_min_all = float("inf")
         self.scan_history = deque()
         self.odom_speed = 0.0
         self.odom_yaw_rate = 0.0
@@ -456,7 +454,6 @@ class MissionContext:
             node.get_parameter("planning_strategy").value
         )
         self.lidar_stop_enabled = bool(node.get_parameter("lidar_stop_enabled").value)
-        self.lidar_stop_distance = float(node.get_parameter("lidar_stop_distance").value)
         self.approach_detect_range = float(
             node.get_parameter("approach_detect_range_m").value
         )
@@ -474,18 +471,6 @@ class MissionContext:
             node.get_parameter("recovery_position_tolerance_m").value
         )
         self.recovery_lock = float(node.get_parameter("recovery_lock_sec").value)
-        self.pose_search_radius = float(
-            node.get_parameter("pose_search_radius_m").value
-        )
-        self.pose_search_step = float(
-            node.get_parameter("pose_search_step_m").value
-        )
-        self.pose_search_yaw = float(
-            node.get_parameter("pose_search_yaw_rad").value
-        )
-        self.pose_search_yaw_step = float(
-            node.get_parameter("pose_search_yaw_step_rad").value
-        )
         self.pose_search_min_score = float(
             node.get_parameter("pose_search_min_score").value
         )
@@ -534,8 +519,6 @@ class MissionContext:
     def stop_velocity(self) -> None:
         self.send_velocity(0.0, 0.0)
 
-    def lidar_obstacle_close(self) -> bool:
-        return self.lidar_stop_enabled and self.scan_min_front < self.lidar_stop_distance
 
     def rear_clearance(self, half_deg=35.0):
         """Minimum range behind the robot (for a safe reverse)."""
@@ -742,81 +725,6 @@ class MissionContext:
             self.robot_xy[1] - predicted[1],
         )
 
-    def local_pose_search(self, msg, center_pose):
-        """Best scan/map alignment within a small window around ``center_pose``.
-
-        After a cart shove the wheel encoders skid, so the dead-reckoned pose
-        is only approximately right and AMCL global localisation is ambiguous
-        in the repeated shelf rows.  Searching the immediate neighbourhood is
-        both cheaper and safer than a global search: the robot cannot have
-        moved more than a couple of metres during a push, and staying near the
-        prediction removes the aliasing that a global search suffers from.
-
-        Returns ``(pose, score)`` or ``None``.  ``score`` is the fraction of
-        beams whose endpoint lands on a mapped obstacle.
-        """
-        if msg is None or self.map_obstacle_distance is None:
-            return None
-        x0, y0, yaw0 = center_pose
-        height, width = self.map_obstacle_distance.shape
-        origin_x, origin_y = self.map_origin
-        resolution = self.map_resolution
-        ranges = np.asarray(msg.ranges, dtype=np.float32)
-        if ranges.size == 0:
-            return None
-        stride = max(1, ranges.size // 180)
-        index = np.arange(0, ranges.size, stride)
-        values = ranges[index]
-        max_range = min(float(msg.range_max), self.scan_match_range)
-        keep = (
-            np.isfinite(values)
-            & (values >= float(msg.range_min) + 0.02)
-            & (values <= max_range)
-        )
-        index = index[keep]
-        values = values[keep]
-        if index.size < 40:
-            return None
-        angles = msg.angle_min + index * msg.angle_increment
-        local_x = values * np.cos(angles)
-        local_y = values * np.sin(angles)
-
-        radius = self.pose_search_radius
-        step = self.pose_search_step
-        yaw_span = self.pose_search_yaw
-        yaw_step = self.pose_search_yaw_step
-        best_pose = None
-        best_score = -1.0
-        offsets = np.arange(-radius, radius + 1e-6, step)
-        yaws = np.arange(-yaw_span, yaw_span + 1e-6, yaw_step)
-        for dx in offsets:
-            for dy in offsets:
-                for dyaw in yaws:
-                    yaw = yaw0 + float(dyaw)
-                    c, s = math.cos(yaw), math.sin(yaw)
-                    mx = x0 + dx + c * local_x - s * local_y
-                    my = y0 + dy + s * local_x + c * local_y
-                    ix = ((mx - origin_x) / resolution).astype(np.int32)
-                    iy = ((my - origin_y) / resolution).astype(np.int32)
-                    valid = (
-                        (ix >= 0) & (iy >= 0) & (ix < width) & (iy < height)
-                    )
-                    inside = int(valid.sum())
-                    if inside < 40:
-                        continue
-                    distance = self.map_obstacle_distance[iy[valid], ix[valid]]
-                    score = float(
-                        (distance <= self.scan_match_max_distance).sum()
-                    ) / float(inside)
-                    # Small penalty for moving away from the prediction, so
-                    # equally good alignments stay close to odometry.
-                    score -= 0.02 * math.hypot(float(dx), float(dy))
-                    if score > best_score:
-                        best_score = score
-                        best_pose = (x0 + float(dx), y0 + float(dy), yaw)
-        if best_pose is None:
-            return None
-        return best_pose, best_score
 
     def refine_pose(self, msg, initial_pose, iterations=12, max_points=220):
         """Scan matching by Gauss-Newton on the obstacle distance field.
@@ -1393,7 +1301,6 @@ class TaskPlannerNode(Node):
         self.declare_parameter("nav2_action", "navigate_to_pose")
         self.declare_parameter("station_yaws", "{}")
         self.declare_parameter("lidar_stop_enabled", True)
-        self.declare_parameter("lidar_stop_distance", 0.45)
         self.declare_parameter("approach_detect_range_m", 2.0)
         self.declare_parameter("dodge_time_sec", 1.8)
         self.declare_parameter("dodge_speed", 0.25)
@@ -1405,10 +1312,6 @@ class TaskPlannerNode(Node):
         self.declare_parameter("odom_divergence_threshold_m", 1.2)
         self.declare_parameter("recovery_position_tolerance_m", 2.0)
         self.declare_parameter("recovery_lock_sec", 10.0)
-        self.declare_parameter("pose_search_radius_m", 1.2)
-        self.declare_parameter("pose_search_step_m", 0.2)
-        self.declare_parameter("pose_search_yaw_rad", 0.5)
-        self.declare_parameter("pose_search_yaw_step_rad", 0.125)
         self.declare_parameter("pose_search_min_score", 0.55)
         self.declare_parameter("course_correct_min_m", 0.30)
         self.declare_parameter("course_correct_min_yaw_rad", 0.15)
@@ -1742,14 +1645,7 @@ class TaskPlannerNode(Node):
         for value in msg.ranges[lo:hi]:
             if math.isfinite(value) and value >= msg.range_min:
                 best = min(best, value)
-        self.ctx.scan_min_front = best
-        all_min = float("inf")
-        for value in msg.ranges:
-            if math.isfinite(value) and value >= msg.range_min:
-                if value < all_min:
-                    all_min = value
         now = time.monotonic()
-        self.ctx.scan_min_all = all_min
         self.ctx.scan_history.append((now, best))
         while self.ctx.scan_history and now - self.ctx.scan_history[0][0] > 1.2:
             self.ctx.scan_history.popleft()
