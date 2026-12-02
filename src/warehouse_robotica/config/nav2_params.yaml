@@ -148,11 +148,11 @@ controller_server:
       debug_trajectory_details: true
       min_vel_x: 0.0
       min_vel_y: 0.0
-      max_vel_x: 0.50
+      max_vel_x: 1.50
       max_vel_y: 0.0
       max_vel_theta: 1.2
       min_speed_xy: 0.0
-      max_speed_xy: 0.50
+      max_speed_xy: 1.50
       min_speed_theta: 0.0
       acc_lim_x: 1.8
       acc_lim_y: 0.0
@@ -172,7 +172,8 @@ controller_server:
       short_circuit_trajectory_evaluation: true
       stateful: true
       critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
-      BaseObstacle.scale: 0.15
+      # Stronger obstacle avoidance, so DWB prefers clearance over the exact path.
+      BaseObstacle.scale: 0.40
       PathAlign.scale: 32.0
       PathAlign.forward_point_distance: 0.1
       GoalAlign.scale: 24.0
@@ -195,10 +196,10 @@ local_costmap:
       width: 6
       height: 6
       resolution: 0.05
-      # Match the real body (wheels at 0.23 m, front pads ~0.24 m).  A larger
-      # value than the physical radius creates an artificial lethal band where
-      # the robot fits but SMAC refuses to plan ("start in lethal space").
-      robot_radius: 0.24
+      # Wheel outer edge is 0.25 m.  Use 0.30 m as a safety buffer: the 2D
+      # LiDAR at 0.42 m cannot see low shelf feet, so the costmap needs
+      # margin beyond the physical wheels to stop them clipping.
+      robot_radius: 0.30
       plugins: ["voxel_layer", "inflation_layer"]
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
@@ -237,10 +238,10 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: true
-      # Match the real body (wheels at 0.23 m, front pads ~0.24 m).  A larger
-      # value than the physical radius creates an artificial lethal band where
-      # the robot fits but SMAC refuses to plan ("start in lethal space").
-      robot_radius: 0.24
+      # Wheel outer edge is 0.25 m.  Use 0.30 m as a safety buffer: the 2D
+      # LiDAR at 0.42 m cannot see low shelf feet, so the costmap needs
+      # margin beyond the physical wheels to stop them clipping.
+      robot_radius: 0.30
       resolution: 0.05
       track_unknown_space: false
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
@@ -356,7 +357,7 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: OPEN_LOOP
-    max_velocity: [0.50, 0.0, 1.2]
+    max_velocity: [1.50, 0.0, 1.2]
     min_velocity: [-0.20, 0.0, -1.2]
     max_accel: [1.8, 0.0, 2.5]
     max_decel: [-1.8, 0.0, -2.5]
