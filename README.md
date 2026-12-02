@@ -396,6 +396,8 @@ Observações:
 Testes puros do planejador (não precisam de ROS/Gazebo):
 
 ```bash
+./scripts/test_planner.sh
+# ou, manualmente:
 cd src/warehouse_robotica
 PYTHONPATH=. python3 -m unittest discover -s test -v
 ```
