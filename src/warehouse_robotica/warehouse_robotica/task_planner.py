@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 import time
 from collections import deque
 from typing import Dict, List, Optional
@@ -35,7 +36,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from sensor_msgs.msg import Imu, LaserScan
+from sensor_msgs.msg import Imu, LaserScan, PointCloud2, PointField
 from std_msgs.msg import String
 from std_srvs.srv import Empty, Trigger
 
@@ -332,6 +333,12 @@ class MissionContext:
         self.no_pause_until = 0.0
         self.last_approach = (0.0, 0.0, 0.0, 0.0)
         self.last_dodge = (0.0, 0.0, 0.0)
+        self.cart_memory = []
+        self.cart_memory_pub_at = 0.0
+        self.cart_event_at = 0.0
+        self.cart_memory_clearance = float(
+            node.get_parameter("cart_memory_clearance_m").value
+        )
         self.last_course_correct = 0.0
         self.last_relocalize = 0.0
         self.relocalize_count = 0
@@ -460,6 +467,10 @@ class MissionContext:
         self.approach_detect_range = float(
             node.get_parameter("approach_detect_range_m").value
         )
+        self.body_radius = float(node.get_parameter("body_radius_m").value)
+        self.dodge_clearance = float(
+            node.get_parameter("dodge_clearance_m").value
+        )
         self.dodge_time = float(node.get_parameter("dodge_time_sec").value)
         self.dodge_speed = float(node.get_parameter("dodge_speed").value)
         self.dodge_turn_rate = float(node.get_parameter("dodge_turn_rate").value)
@@ -503,6 +514,13 @@ class MissionContext:
         )
 
         yaw_overrides = json.loads(str(node.get_parameter("station_yaws").value or "{}"))
+        offsets = json.loads(
+            str(node.get_parameter("station_goal_offsets").value or "{}")
+        )
+        self.station_goal_offsets = {
+            str(name): (float(value[0]), float(value[1]))
+            for name, value in offsets.items()
+        }
         self.station_yaws = dict(DEFAULT_STATION_YAWS)
         self.station_yaws.update({k: float(v) for k, v in yaw_overrides.items()})
 
@@ -536,6 +554,96 @@ class MissionContext:
 
     def lidar_obstacle_close(self) -> bool:
         return self.lidar_stop_enabled and self.scan_min_front < self.lidar_stop_distance
+
+    def remember_cart(self, msg) -> None:
+        """Record the map position of a close, non-mapped cluster.
+
+        The point is only stored when it is within 1.5 m and more than 0.35 m
+        from the static map, so mapped shelves are ignored.  Positions are
+        deduplicated and capped, and published as /cart_memory for the global
+        costmap to plan around on later legs.
+        """
+        if msg is None or self.robot_xy is None:
+            return
+        if time.monotonic() - self.cart_event_at > 2.5:
+            return
+        if self.map_obstacle_distance is None or not msg.ranges:
+            return
+        if msg.angle_increment <= 0.0:
+            return
+        size = len(msg.ranges)
+        half = int(math.radians(110.0) / msg.angle_increment)
+        center = int((0.0 - msg.angle_min) / msg.angle_increment)
+        best = float("inf")
+        best_angle = None
+        for offset in range(-half, half + 1):
+            value = msg.ranges[(center + offset) % size]
+            if math.isfinite(value) and value >= msg.range_min and value < best:
+                best = value
+                best_angle = msg.angle_min + ((center + offset) % size) * msg.angle_increment
+        if best_angle is None or best > 1.5:
+            return
+        x = self.robot_xy[0] + best * math.cos(self.robot_yaw + best_angle)
+        y = self.robot_xy[1] + best * math.sin(self.robot_yaw + best_angle)
+        origin_x, origin_y = self.map_origin
+        resolution = self.map_resolution
+        height, width = self.map_obstacle_distance.shape
+        ix = int((x - origin_x) / resolution)
+        iy = int((y - origin_y) / resolution)
+        if ix < 0 or iy < 0 or ix >= width or iy >= height:
+            return
+        if float(self.map_obstacle_distance[iy, ix]) <= 0.35:
+            return
+        for px, py in self.cart_memory:
+            if math.hypot(x - px, y - py) < 0.40:
+                return
+        self.cart_memory.append((x, y))
+        if len(self.cart_memory) > 120:
+            self.cart_memory.pop(0)
+        now = time.monotonic()
+        if now - getattr(self, "cart_memory_log_at", 0.0) > 3.0:
+            self.cart_memory_log_at = now
+            self.node.get_logger().info(
+                "[MISSAO] Memoria de carrinho: %d ponto(s); ultimo em "
+                "(%.2f, %.2f)." % (len(self.cart_memory), x, y)
+            )
+        if now - self.cart_memory_pub_at > 0.5:
+            self.cart_memory_pub_at = now
+            self.publish_cart_memory()
+
+    def publish_cart_memory(self) -> None:
+        if self.node is None:
+            return
+        msg = PointCloud2()
+        msg.header.stamp = self.node.get_clock().now().to_msg()
+        msg.header.frame_id = "map"
+        msg.height = 1
+        points_per_entry = 9 if self.cart_memory_clearance > 0.0 else 1
+        msg.width = len(self.cart_memory) * points_per_entry
+        msg.fields = [
+            PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
+            PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
+            PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
+        ]
+        msg.is_bigendian = False
+        msg.point_step = 12
+        msg.row_step = 12 * len(self.cart_memory) * points_per_entry
+        msg.is_dense = True
+        data = bytearray()
+        radius = max(0.0, self.cart_memory_clearance)
+        ring = [
+            (math.cos(2.0 * math.pi * i / 8.0), math.sin(2.0 * math.pi * i / 8.0))
+            for i in range(8)
+        ]
+        for x, y in self.cart_memory:
+            data += struct.pack("<fff", float(x), float(y), 0.25)
+            if radius > 0.0:
+                for dx, dy in ring:
+                    data += struct.pack(
+                        "<fff", float(x + radius * dx), float(y + radius * dy), 0.25
+                    )
+        msg.data = bytes(data)
+        self.node.cart_memory_pub.publish(msg)
 
     def rear_clearance(self, half_deg=35.0):
         """Minimum range behind the robot (for a safe reverse)."""
@@ -632,11 +740,11 @@ class MissionContext:
         left = sector_min(75.0)
         right = sector_min(-75.0)
         self.last_dodge = (forward, left, right)
-        if left >= right and left >= 0.50:
+        if left >= right and left >= self.dodge_clearance:
             return (self.dodge_speed, self.dodge_turn_rate)
-        if right >= 0.50:
+        if right >= self.dodge_clearance:
             return (self.dodge_speed, -self.dodge_turn_rate)
-        if forward >= 0.50:
+        if forward >= self.dodge_clearance:
             # Both sides tight but ahead is free: keep going straight.
             return (self.dodge_speed, 0.0)
         # Boxed in: back away from the obstacle.
@@ -1392,12 +1500,18 @@ class TaskPlannerNode(Node):
         self.declare_parameter("planning_strategy", "nearest")
         self.declare_parameter("nav2_action", "navigate_to_pose")
         self.declare_parameter("station_yaws", "{}")
+        self.declare_parameter(
+            "station_goal_offsets", '{"PACK_A": [0.0, -0.30]}'
+        )
         self.declare_parameter("lidar_stop_enabled", True)
         self.declare_parameter("lidar_stop_distance", 0.45)
         self.declare_parameter("approach_detect_range_m", 2.0)
+        self.declare_parameter("cart_memory_clearance_m", 0.60)
+        self.declare_parameter("body_radius_m", 0.25)
+        self.declare_parameter("dodge_clearance_m", 0.85)
         self.declare_parameter("dodge_time_sec", 1.8)
-        self.declare_parameter("dodge_speed", 0.25)
-        self.declare_parameter("dodge_turn_rate", 0.7)
+        self.declare_parameter("dodge_speed", 0.27)
+        self.declare_parameter("dodge_turn_rate", 0.90)
         self.declare_parameter("relocalize_cooldown_sec", 8.0)
         self.declare_parameter("stuck_timeout_sec", 8.0)
         self.declare_parameter("backup_time_sec", 2.0)
@@ -1445,6 +1559,9 @@ class TaskPlannerNode(Node):
         )
         self.command_pub = self.create_publisher(String, "/challenge04/commands", 50)
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", 10)
+        self.cart_memory_pub = self.create_publisher(
+            PointCloud2, "/cart_memory", 1
+        )
         self.initialpose_pub = self.create_publisher(
             PoseWithCovarianceStamped, "/initialpose", 10
         )
@@ -1754,6 +1871,9 @@ class TaskPlannerNode(Node):
         while self.ctx.scan_history and now - self.ctx.scan_history[0][0] > 1.2:
             self.ctx.scan_history.popleft()
         self.ctx.last_scan = msg
+        if now - getattr(self.ctx, "cart_memory_at", 0.0) >= 0.3:
+            self.ctx.cart_memory_at = now
+            self.ctx.remember_cart(msg)
         self._check_scan_map_consistency(msg)
 
     def _check_scan_map_consistency(self, msg: LaserScan) -> None:
@@ -2291,6 +2411,7 @@ class NavigateToStation(RosBehaviour):
         self.next_retry_at = 0.0
         self.dodge_until = 0.0
         self.dodge_cooldown_until = 0.0
+        self.dodge_extensions = 0
         self.recovery_started_at = 0.0
         self.recovery_start_odom = None
         self.recovery_spin = False
@@ -2307,6 +2428,7 @@ class NavigateToStation(RosBehaviour):
         self.next_retry_at = 0.0
         self.dodge_until = 0.0
         self.dodge_cooldown_until = 0.0
+        self.dodge_extensions = 0
         self.recovery_started_at = 0.0
         self.recovery_start_odom = None
         self.recovery_spin = False
@@ -2332,6 +2454,13 @@ class NavigateToStation(RosBehaviour):
         ctx = self.ctx
         station = ctx.mission["stations"][self.station]
         x, y = float(station["x"]), float(station["y"])
+        # PACK_A sits only 0.35 m from cart 1's swept band; stop ~0.30 m
+        # further south so the body and wheels are fully outside the band
+        # while still within the evaluator's 0.65 m arrival tolerance.
+        offset = ctx.station_goal_offsets.get(self.station)
+        if offset is not None:
+            x += float(offset[0])
+            y += float(offset[1])
         ctx.send_command({"action": "navigate", "station": self.station})
         ctx.nav2.send(x, y, ctx.station_yaw(self.station))
         self.nav_sent = True
@@ -2403,6 +2532,22 @@ class NavigateToStation(RosBehaviour):
                 else:
                     ctx.send_velocity(command[0], command[1])
                 return Status.RUNNING
+            # Never stop with the body/wheels inside the cart's band: if the
+            # nearest return is still closer than body + margin, keep moving
+            # away for a short extra burst (bounded).
+            if (
+                ctx.scan_min_all < ctx.body_radius + 0.40
+                and self.dodge_extensions < 4
+            ):
+                self.dodge_extensions += 1
+                self.dodge_until = time.monotonic() + 0.6
+                self.log(
+                    "warning",
+                    "Desvio estendido: obstaculo a %.2f m; mantendo distancia "
+                    "antes de retomar %s."
+                    % (ctx.scan_min_all, self.station),
+                )
+                return Status.RUNNING
             self.dodge_until = 0.0
             ctx.stop_velocity()
             ctx.no_pause_until = time.monotonic() + 1.5
@@ -2431,6 +2576,7 @@ class NavigateToStation(RosBehaviour):
             ctx.stop_velocity()
             self.dodge_until = time.monotonic() + ctx.dodge_time
             self.dodge_cooldown_until = self.dodge_until + 1.5
+            self.dodge_extensions = 0
             ctx.reset_progress()
             self.log(
                 "warning",

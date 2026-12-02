@@ -248,7 +248,16 @@ global_costmap:
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
         enabled: true
-        observation_sources: scan
+        observation_sources: scan cart_memory
+        cart_memory:
+          topic: /cart_memory
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          min_obstacle_height: 0.0
+          max_obstacle_height: 2.0
+          obstacle_max_range: 12.0
+          raytrace_max_range: 12.0
         scan:
           topic: /scan
           max_obstacle_height: 2.0
