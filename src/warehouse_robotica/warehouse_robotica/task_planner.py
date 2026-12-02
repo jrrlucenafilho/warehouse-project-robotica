@@ -537,6 +537,25 @@ class MissionContext:
     def lidar_obstacle_close(self) -> bool:
         return self.lidar_stop_enabled and self.scan_min_front < self.lidar_stop_distance
 
+    def rear_clearance(self, half_deg=35.0):
+        """Minimum range behind the robot (for a safe reverse)."""
+        msg = self.last_scan
+        if msg is None or not msg.ranges or msg.angle_increment <= 0.0:
+            return float("inf")
+        size = len(msg.ranges)
+        center = int(
+            (math.radians(180.0) - msg.angle_min) / msg.angle_increment
+        )
+        center %= size
+        half = int(math.radians(half_deg) / msg.angle_increment)
+        best = float("inf")
+        for offset in range(-half, half + 1):
+            value = msg.ranges[(center + offset) % size]
+            if math.isfinite(value) and value >= msg.range_min:
+                if value < best:
+                    best = value
+        return best
+
     def obstacle_approaching(self) -> bool:
         """True when something external is closing on the robot quickly.
 
@@ -577,7 +596,7 @@ class MissionContext:
         closing_speed = (current - reference) / span
         own_speed = max(0.0, self.odom_speed)
         self.last_approach = (current, closing_speed, own_speed, self.odom_yaw_rate)
-        if reference - current < 0.25:
+        if reference - current < 0.20:
             return False
         return closing_speed < -(own_speed + 0.35)
 
@@ -1375,7 +1394,7 @@ class TaskPlannerNode(Node):
         self.declare_parameter("station_yaws", "{}")
         self.declare_parameter("lidar_stop_enabled", True)
         self.declare_parameter("lidar_stop_distance", 0.45)
-        self.declare_parameter("approach_detect_range_m", 1.6)
+        self.declare_parameter("approach_detect_range_m", 2.0)
         self.declare_parameter("dodge_time_sec", 1.8)
         self.declare_parameter("dodge_speed", 0.25)
         self.declare_parameter("dodge_turn_rate", 0.7)
@@ -2272,6 +2291,9 @@ class NavigateToStation(RosBehaviour):
         self.next_retry_at = 0.0
         self.dodge_until = 0.0
         self.dodge_cooldown_until = 0.0
+        self.recovery_started_at = 0.0
+        self.recovery_start_odom = None
+        self.recovery_spin = False
         self.recovering_until = 0.0
         self.restart_at = 0.0
         self.spin_until = 0.0
@@ -2285,6 +2307,9 @@ class NavigateToStation(RosBehaviour):
         self.next_retry_at = 0.0
         self.dodge_until = 0.0
         self.dodge_cooldown_until = 0.0
+        self.recovery_started_at = 0.0
+        self.recovery_start_odom = None
+        self.recovery_spin = False
         self.recovering_until = 0.0
         self.restart_at = 0.0
         self.spin_until = 0.0
@@ -2440,7 +2465,29 @@ class NavigateToStation(RosBehaviour):
 
         if self.recovering_until > 0.0:
             if time.monotonic() < self.recovering_until:
-                ctx.send_velocity(ctx.backup_speed, 0.0)
+                if not self.recovery_spin:
+                    blocked = ctx.rear_clearance() < 0.40
+                    moved = 0.0
+                    if self.recovery_start_odom is not None and ctx.odom_xy is not None:
+                        moved = math.hypot(
+                            ctx.odom_xy[0] - self.recovery_start_odom[0],
+                            ctx.odom_xy[1] - self.recovery_start_odom[1],
+                        )
+                    stalled = (
+                        time.monotonic() - self.recovery_started_at > 0.6
+                        and moved < 0.05
+                    )
+                    if blocked or stalled:
+                        self.recovery_spin = True
+                        self.log(
+                            "warning",
+                            "Recuo bloqueado atras; girando no lugar para "
+                            "desencaixar antes de retomar %s." % self.station,
+                        )
+                if self.recovery_spin:
+                    ctx.send_velocity(0.0, 1.0)
+                else:
+                    ctx.send_velocity(ctx.backup_speed, 0.0)
                 return Status.RUNNING
             ctx.stop_velocity()
             self.recovering_until = 0.0
@@ -2460,6 +2507,9 @@ class NavigateToStation(RosBehaviour):
             ctx.nav2.cancel()
             ctx.request_relocalization()
             self.recovering_until = time.monotonic() + ctx.backup_time
+            self.recovery_started_at = time.monotonic()
+            self.recovery_start_odom = ctx.odom_xy
+            self.recovery_spin = False
             ctx.send_velocity(ctx.backup_speed, 0.0)
             ctx.reset_progress()
             return Status.RUNNING
