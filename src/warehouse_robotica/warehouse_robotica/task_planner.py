@@ -332,6 +332,14 @@ class MissionContext:
         self.no_pause_until = 0.0
         self.last_approach = (0.0, 0.0, 0.0, 0.0)
         self.approach_bearing = None
+        self.motion_bearing = None
+        self.motion_range = None
+        self.motion_time = 0.0
+        self.motion_checked_at = 0.0
+        self.cart_seen_at = 0.0
+        self.cart_bearing = None
+        self.motion_bearing_hits = 0
+        self.cart_range = None
         self.last_dodge = (0.0, 0.0, 0.0)
         self.last_course_correct = 0.0
         self.last_relocalize = 0.0
@@ -537,6 +545,72 @@ class MissionContext:
 
     def lidar_obstacle_close(self) -> bool:
         return self.lidar_stop_enabled and self.scan_min_front < self.lidar_stop_distance
+
+    def update_bearing_rate(self, msg) -> None:
+        """Detect a crossing cart from the bearing drift of the nearest cluster.
+
+        A static point at bearing ``phi`` and range ``r`` changes bearing only
+        because the robot moves: ``-v*sin(phi)/r - yaw_rate``.  A cart adds its
+        own lateral motion on top.  The residual is therefore a dynamic-only
+        signal that works at 3-4 m, long before the range changes enough for a
+        closure test.
+        """
+        if msg is None or msg.angle_increment <= 0.0 or self.odom_xy is None:
+            return
+        ranges = np.asarray(msg.ranges, dtype=np.float32)
+        if ranges.size == 0:
+            return
+        angles = msg.angle_min + np.arange(ranges.size) * msg.angle_increment
+        valid = np.isfinite(ranges) & (ranges >= float(msg.range_min) + 0.02)
+        valid &= ranges <= 4.0
+        valid &= np.abs(angles) <= math.radians(110.0)
+        if int(valid.sum()) < 20:
+            self.motion_bearing_hits = 0
+            return
+        ranges_f = ranges[valid]
+        angles_f = angles[valid]
+        nearest = int(np.argmin(ranges_f))
+        bearing = float(angles_f[nearest])
+        minimum = float(ranges_f[nearest])
+        window = np.abs(angles_f - bearing) <= math.radians(20.0)
+        cluster = ranges_f <= minimum + 0.35
+        selected = window & cluster
+        if int(selected.sum()) < 5:
+            self.motion_bearing_hits = 0
+            return
+        local_x = ranges_f[selected] * np.cos(angles_f[selected])
+        local_y = ranges_f[selected] * np.sin(angles_f[selected])
+        centre = math.atan2(float(local_y.mean()), float(local_x.mean()))
+        distance = float(np.hypot(local_x.mean(), local_y.mean()))
+        now = time.monotonic()
+        if self.motion_bearing is not None:
+            dt = now - self.motion_time
+            if 0.10 <= dt <= 0.5:
+                observed = _angle_difference(centre, self.motion_bearing) / dt
+                expected = (
+                    -self.odom_speed * math.sin(self.motion_bearing)
+                    / max(0.3, self.motion_range)
+                    - self.odom_yaw_rate
+                )
+                residual = observed - expected
+                if abs(residual) > 0.08:
+                    self.motion_bearing_hits += 1
+                else:
+                    self.motion_bearing_hits = 0
+                if self.motion_bearing_hits >= 2:
+                    self.cart_bearing = centre
+                    self.cart_seen_at = now
+                    self.cart_range = distance
+        self.motion_bearing = centre
+        self.motion_range = distance
+        self.motion_time = now
+
+    def cart_crossing(self) -> bool:
+        """True when the bearing-rate detector saw a cart within the last second."""
+        return (
+            time.monotonic() - self.cart_seen_at < 1.0
+            and self.cart_bearing is not None
+        )
 
     def nearest_bearing(self, msg, half_deg=120.0):
         """Bearing (rad, robot frame) of the closest return in a sector."""
@@ -1181,9 +1255,37 @@ class MissionContext:
         self.nav2.cancel()
         self.stop_velocity()
         self.node.clear_costmaps()
-        self.node.reinitialize_global_localization()
+        if not self.local_relocalize(reason):
+            self.node.get_logger().warning(
+                "[MISSAO] Sem predicao ancora/odometria valida; "
+                "mantendo a pose atual."
+            )
         self.node.get_logger().warning(
-            "[MISSAO] Recuperacao de pose: %s (aguardando AMCL global)." % reason
+            "[MISSAO] Recuperacao de pose: %s (relocalizacao local)." % reason
+        )
+        return True
+
+    def local_relocalize(self, reason="recuperacao") -> bool:
+        """Relocalize around the anchor + odometry, never globally.
+
+        Global AMCL reinitialization is what allows a 2-5 m alias between the
+        repeated shelf rows, and once such a pose passes the scan test it is
+        committed as the anchor.  A local reset cannot jump rows: it re-seeds
+        the filter around the last trusted pose plus the wheel odometry.
+        """
+        predicted = self.predicted_pose()
+        if predicted is None:
+            return False
+        px, py, pyaw = predicted
+        if not self.map_contains(px, py):
+            return False
+        self.node._publish_initial_pose(
+            px, py, pyaw, cov_xy=0.55, cov_yaw=0.30
+        )
+        self.node.get_logger().warning(
+            "[MISSAO] Relocalizacao LOCAL em (%.2f, %.2f, %.0f graus) [%s]; "
+            "sem reinicializacao global."
+            % (px, py, math.degrees(pyaw), reason)
         )
         return True
 
@@ -1340,7 +1442,7 @@ class MissionContext:
                 self.relocalize_pending = True
                 self.relocalize_until = now + 1.0
                 self.rescan_active = False
-                self.node.reinitialize_global_localization()
+                self.local_relocalize("ciclo de recuperacao")
             return True
 
         # Safe failure: hold the mission.  Driving with an unvalidated pose is
@@ -1424,7 +1526,7 @@ class TaskPlannerNode(Node):
         self.declare_parameter("backup_time_sec", 2.0)
         self.declare_parameter("backup_speed", -0.18)
         self.declare_parameter("odom_divergence_threshold_m", 1.2)
-        self.declare_parameter("recovery_position_tolerance_m", 2.0)
+        self.declare_parameter("recovery_position_tolerance_m", 1.0)
         self.declare_parameter("recovery_lock_sec", 10.0)
         self.declare_parameter("pose_search_radius_m", 1.2)
         self.declare_parameter("pose_search_step_m", 0.2)
@@ -1854,7 +1956,11 @@ class TaskPlannerNode(Node):
                         pose[0], pose[1], pose[2], cov_xy=0.25, cov_yaw=0.10
                     )
                     ctx.suppress_amcl_jump_until = now + 2.0
-                    ctx.update_pose_baseline()
+                    # Do NOT move the anchor here.  In a symmetric aisle the
+                    # matcher can settle on a wrong local minimum; if we then
+                    # re-anchor odometry to it, the AMCL/odometry divergence
+                    # check can never detect the alias.  Only validated
+                    # recoveries may move the anchor.
                     ctx.scan_mismatch_count = 0
                     self.get_logger().info(
                         "[MISSAO] Correcao de curso por scan matching: "
@@ -2456,13 +2562,16 @@ class NavigateToStation(RosBehaviour):
             self.dodge_until = time.monotonic() + ctx.dodge_time
             self.dodge_cooldown_until = self.dodge_until + 1.5
             ctx.reset_progress()
+            crossing = ctx.cart_bearing if ctx.cart_crossing() else None
             self.log(
                 "warning",
-                "Obstaculo em aproximacao (%.2f m, fechamento %.2f m/s): "
-                "desviando ativamente antes de seguir para %s."
+                "Obstaculo dinamico (fechamento %.2f m/s, bearing %s): "
+                "desviando antes de seguir para %s."
                 % (
-                    ctx.last_approach[0],
                     ctx.last_approach[1],
+                    "%.0f graus" % math.degrees(crossing)
+                    if crossing is not None
+                    else "n/d",
                     self.station,
                 ),
             )
