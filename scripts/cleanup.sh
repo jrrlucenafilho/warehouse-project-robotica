@@ -21,14 +21,15 @@ pkill -9 -f '[s]pawn_entity' 2>/dev/null
 pkill -9 -f '[s]lam_toolbox' 2>/dev/null
 pkill -9 -f '[r]os2 launch warehouse' 2>/dev/null
 pkill -9 -f '[r]viz2' 2>/dev/null
+pkill -9 -f '[r]qt_console' 2>/dev/null
 killall -9 gzserver gzclient 2>/dev/null
 
 sleep 2
 
-left=$(ps -eo args | grep -E "warehouse_task_challenge/lib|nav2_|task_planner|gzserver|gzclient|rviz2" | grep -v grep | wc -l)
+left=$(ps -eo args | grep -E "warehouse_task_challenge/lib|nav2_|task_planner|gzserver|gzclient|rviz2|rqt_console" | grep -v grep | wc -l)
 if [ "$left" -gt 0 ]; then
   echo "Aviso: ainda existem $left processo(s) da simulacao." >&2
-  ps -eo pid,args | grep -E "warehouse_task_challenge/lib|nav2_|task_planner|gzserver|gzclient|rviz2" | grep -v grep >&2
+  ps -eo pid,args | grep -E "warehouse_task_challenge/lib|nav2_|task_planner|gzserver|gzclient|rviz2|rqt_console" | grep -v grep >&2
   exit 1
 fi
 echo "Ambiente limpo."
