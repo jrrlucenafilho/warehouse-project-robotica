@@ -168,7 +168,7 @@ o flag `blocked_navigation_attempt`, que zera os 6 pontos de replanejamento.
 ## 8. Limitações conhecidas
 
 - A navegação depende da qualidade do mapa 005 e da calibração do AMCL.
-- O robô não manipula fisicamente caixas; a prova mede planejamento de alto
+- O robô não manipula fisicamente caixas; o projeto mede planejamento de alto
   nível, como documentado no README original.
 - O planejador usa distância euclidiana (a mesma métrica do avaliador), não o
   custo real do NavFn. Em versões futuras, pode-se usar uma matriz de custos

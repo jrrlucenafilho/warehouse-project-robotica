@@ -1,6 +1,6 @@
-# Warehouse Projecto Robótica
+# Projeto de Robótica — Armazém
 
-Solução completa para a **Prova 04 — transporte de pacotes em um galpão** (ROS 2
+Solução completa para o **projeto de transporte de pacotes em um galpão** (ROS 2
 Humble + Gazebo Classic 11 + AWS RoboMaker Small Warehouse).
 
 O repositório contém:
@@ -146,7 +146,7 @@ Argumentos úteis:
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
 | `nav2_params_file` | `config/nav2_params.yaml` | parâmetros do Nav2 |
 | `arrival_tolerance` | `0.65` | tolerância do avaliador |
-| `max_time_sec` | `600.0` | tempo máximo da prova |
+| `max_time_sec` | `600.0` | tempo máximo do projeto |
 | `dynamic_event_delay_sec` | `45.0` | atraso do evento dinâmico |
 
 ### 3.2 Execução em partes
@@ -336,7 +336,7 @@ repetidas e o AMCL pode convergir para a linha errada com covariância baixa.
   pilha de navegação cheguem a `active`, na ordem do `nav2_bringup`, e publica
   a pose inicial conhecida do HOME apenas se a missão ainda não começou.
   O planejador espera o Nav2 por no máximo 30 s antes de iniciar o relógio do
-  avaliador, para não começar a prova com o robô parado — mas também não fica
+  avaliador, para não começar o projeto com o robô parado — mas também não fica
   preso para sempre se a pilha não subir.
 
 ---
