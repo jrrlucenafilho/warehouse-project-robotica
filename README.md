@@ -114,15 +114,15 @@ fantasma, RViz vazio e relocalizações sem fim.
 ```
 
 Depois, um único comando sobe o **Gazebo com interface**, o avaliador, o robô
-diferencial, o Nav2, o planejador e o **RViz**:
+diferencial, o Nav2, o planejador, o **RViz** e o **rqt_console**:
 
 ```bash
 source install/setup.bash
 ros2 launch warehouse_robotica solution.launch.py headless:=false show_rviz:=true
 ```
 
-Sempre rode com `headless:=false show_rviz:=true` para que as duas interfaces
-fiquem visíveis durante a demonstração.
+Sempre rode com `headless:=false show_rviz:=true` para que as três interfaces
+(Gazebo, RViz e rqt_console) fiquem visíveis durante a demonstração.
 
 O planejador chama `/challenge04/start` automaticamente assim que a missão e a
 pose do robô estiverem disponíveis. Para iniciar manualmente:
@@ -141,6 +141,7 @@ Argumentos úteis:
 | `launch_arena` | `true` | inclui o `arena.launch.py` original |
 | `headless` | `False` | executa sem a janela do Gazebo |
 | `show_rviz` | `True` | abre o RViz com mapa, robô, LiDAR e marcadores |
+| `show_rqt_console` | `True` | abre o rqt_console para ver os logs de todos os nós |
 | `auto_start` | `true` | chama `/challenge04/start` sozinho |
 | `x`, `y`, `yaw` | `0`, `0`, `0` | pose inicial do robô (HOME) |
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
@@ -166,6 +167,9 @@ ros2 launch warehouse_robotica nav2.launch.py
 # Terminal 4 — planejador
 ros2 run warehouse_robotica task_planner --ros-args \
   -p robot_name:=student_robot -p auto_start:=true
+
+# Terminal 5 (opcional) — console de logs
+ros2 run rqt_console rqt_console
 ```
 
 ### 3.3 Build somente dos pacotes deste repositório

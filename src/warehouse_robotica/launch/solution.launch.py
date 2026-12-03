@@ -128,6 +128,14 @@ def generate_launch_description():
         condition=IfCondition(show_rviz),
     )
 
+    rqt_console = Node(
+        package="rqt_console",
+        executable="rqt_console",
+        name="rqt_console",
+        output="screen",
+        condition=IfCondition(LaunchConfiguration("show_rqt_console")),
+    )
+
     startup_supervisor = Node(
         package="warehouse_robotica",
         executable="startup_supervisor",
@@ -156,6 +164,7 @@ def generate_launch_description():
             DeclareLaunchArgument("launch_arena", default_value="true"),
             DeclareLaunchArgument("headless", default_value="False"),
             DeclareLaunchArgument("show_rviz", default_value="True"),
+            DeclareLaunchArgument("show_rqt_console", default_value="True"),
             DeclareLaunchArgument("sim_time", default_value="true"),
             DeclareLaunchArgument("auto_start", default_value="true"),
             DeclareLaunchArgument("x", default_value="0.0"),
@@ -170,9 +179,9 @@ def generate_launch_description():
             DeclareLaunchArgument("arrival_tolerance", default_value="0.65"),
             DeclareLaunchArgument("max_time_sec", default_value="600.0"),
             DeclareLaunchArgument("dynamic_event_delay_sec", default_value="45.0"),
-            # Gazebo and RViz start together, with no sequential delay between
-            # the two interfaces.
+            # Gazebo, RViz and rqt_console start together.
             rviz,
+            rqt_console,
             arena,
             # Gazebo needs a few seconds before /spawn_entity exists; the spawn
             # node waits for the service anyway, so a short delay is enough.

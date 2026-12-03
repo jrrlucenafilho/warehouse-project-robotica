@@ -31,6 +31,7 @@
   <exec_depend>xacro</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>rviz2</exec_depend>
+  <exec_depend>rqt_console</exec_depend>
   <exec_depend>warehouse_task_challenge</exec_depend>
   <exec_depend>aws_robomaker_small_warehouse_world</exec_depend>
 
