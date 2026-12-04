@@ -1,0 +1,45 @@
+# Configuracao central da Prova 04.
+# Defina aqui os parametros usados pelo launch; mantenha os valores padrao neste arquivo.
+
+challenge:
+  robot_name: "my_robot"       # Nome exato do modelo no Gazebo
+  arrival_tolerance: 0.65            # Distancia para confirmar chegada (m)
+  max_time_sec: 600.0                # Tempo total da prova (s)
+  verbose: true                     # Logs detalhados do avaliador
+  color_logs: true                   # Cores por subsistema: avaliador/visual/obstaculos
+  verbose_state_period_sec: 2.0      # Periodo dos logs de pose/estado (s)
+  visual_debug: true                 # Habilita elementos visuais
+  require_plan_submission: false      # false: sequencia automatica do avaliador
+
+simulation:
+  headless: false                    # true: inicia Gazebo sem janela
+  start_rviz: false                  # true: abre RViz
+  mapping_mode: false                # true: carrega o warehouse sem obstaculos dinamicos
+  warehouse_world: ""               # SDF alternativo; vazio usa o mundo AWS instalado
+
+mission:
+  stations_file: "stations.json"
+  mission_file: "mission.json"
+  randomize: false                   # false: cenario estatico; true: pontos/tarefas aleatorios
+  random_seed: -1                    # -1: nova semente a cada execucao; >=0: resultado reproduzivel
+  position_jitter_m: 0.25            # deslocamento maximo dos pontos operacionais (HOME permanece fixo)
+
+visual:
+  show_station_signs: true            # Placas/postes das estacoes
+  show_active_objective_circle: true # Anel apenas na estacao da tarefa ativa
+  circle_radius: 0.88                # Raio do anel no piso (m)
+  circle_height: 0.055               # Centro do anel; disco translúcido fica próximo à superfície GroundB
+  circle_segments: 64                # Segmentos que formam o anel
+  circle_strip_width: 0.12          # Largura de cada segmento (m)
+  circle_strip_height: 0.022         # Espessura vertical de cada segmento (m)
+
+dynamic_obstacles:
+  enabled: true
+  config_file: "dynamic_obstacles.json"
+  service_name: "/gazebo/set_entity_state"
+
+# Evento logistico automatico: bloqueio de PACK_A, redirecionamento e inclusao de T6/T7.
+# Defina enabled: false para manter somente a missao inicial de cinco tarefas.
+dynamic_event:
+  enabled: false
+  delay_sec: 45.0
