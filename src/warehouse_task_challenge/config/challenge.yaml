@@ -2,14 +2,14 @@
 # Defina aqui os parametros usados pelo launch; mantenha os valores padrao neste arquivo.
 
 challenge:
-  robot_name: "my_robot"       # Nome exato do modelo no Gazebo
+  robot_name: "student_robot"       # Mesmo nome usado pelo launch da equipe
   arrival_tolerance: 0.65            # Distancia para confirmar chegada (m)
   max_time_sec: 600.0                # Tempo total da prova (s)
   verbose: true                     # Logs detalhados do avaliador
   color_logs: true                   # Cores por subsistema: avaliador/visual/obstaculos
   verbose_state_period_sec: 2.0      # Periodo dos logs de pose/estado (s)
   visual_debug: true                 # Habilita elementos visuais
-  require_plan_submission: false      # false: sequencia automatica do avaliador
+  require_plan_submission: true     # A equipe envia o plano e espera PLAN_ACCEPTED
 
 simulation:
   headless: false                    # true: inicia Gazebo sem janela
@@ -41,5 +41,5 @@ dynamic_obstacles:
 # Evento logistico automatico: bloqueio de PACK_A, redirecionamento e inclusao de T6/T7.
 # Defina enabled: false para manter somente a missao inicial de cinco tarefas.
 dynamic_event:
-  enabled: false
+  enabled: true                     # Missao completa: bloqueio, replanejamento e T6/T7
   delay_sec: 45.0

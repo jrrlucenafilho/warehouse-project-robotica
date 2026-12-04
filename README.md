@@ -5,7 +5,7 @@ Humble + Gazebo Classic 11 + AWS RoboMaker Small Warehouse).
 
 O repositório contém:
 
-- o pacote original do desafio, **sem alterações de conteúdo**, em
+- o pacote do desafio v0.4.9, com configuração local para a equipe, em
   [`src/warehouse_task_challenge`](src/warehouse_task_challenge/README.md);
 - um pacote novo, [`src/warehouse_robotica`](src/warehouse_robotica), com o robô
   diferencial, a configuração do Nav2 e o planejador de tarefas baseado em
@@ -44,11 +44,12 @@ warehouse-project-robotica/
 └── Instrucoes_Projeto_ROB_2026-2.pdf
 ```
 
-O pacote `warehouse_task_challenge` foi apenas **movido** para `src/` para que o
-repositório inteiro seja um workspace ROS 2 padrão. O conteúdo dos arquivos é o
-mesmo do commit original `866d0e0`; há um manifesto de checksums em
+O pacote `warehouse_task_challenge` fica em `src/` para que o repositório seja
+um workspace ROS 2 padrão. Atualizado para v0.4.9, e seu `challenge.yaml`
+foi ajustado para a missão completa da equipe. O manifesto de checksums em
 [`docs/checksums_original.sha256`](docs/checksums_original.sha256) e um script
-de verificação em [`scripts/verify_challenge_unmodified.sh`](scripts/verify_challenge_unmodified.sh).
+de verificação em [`scripts/verify_challenge_unmodified.sh`](scripts/verify_challenge_unmodified.sh)
+ainda se referem à versão antiga `866d0e0`; não validam a atualização v0.4.9.
 
 ---
 
@@ -102,6 +103,17 @@ source install/setup.bash
 
 ### 3.1 Execução completa (recomendada)
 
+A configuração da missão usada nesta execução está em
+[challenge.yaml](src/warehouse_task_challenge/config/challenge.yaml).
+Com `challenge.require_plan_submission: true`, o planejador da equipe envia
+a sequência de tarefas para o avaliador verificar. Com
+`dynamic_event.enabled: true`, a prova começa com cinco tarefas e o evento
+dinâmico acrescenta T6 e T7 durante a execução.
+
+As estações e as atribuições das tarefas são predefinidas
+(`mission.randomize: false`). Os obstáculos móveis ficam habilitados
+(`dynamic_obstacles.enabled: true`, `simulation.mapping_mode: false`).
+
 Antes de cada execução, limpe processos que possam ter sobrado de uma corrida
 anterior. Um `kill -9` no `ros2 launch` deixa o `gzserver`, o avaliador, o
 gerenciador de obstáculos e os nós do Nav2 vivos; esses órfãos continuam
@@ -135,6 +147,12 @@ ros2 service call /challenge04/start std_srvs/srv/Trigger "{}"
 
 Argumentos úteis:
 
+Na v0.4.9, os modos da prova vêm de
+`src/warehouse_task_challenge/config/challenge.yaml`: `require_plan_submission: true`
+permite avaliar o plano da equipe e `dynamic_event.enabled: true` habilita a
+missão completa de sete tarefas. O cenário permanece estático (`randomize: false`),
+com obstáculos ativos e `mapping_mode: false`. 
+
 | Argumento | Padrão | Descrição |
 |---|---|---|
 | `robot_name` | `student_robot` | nome do modelo no Gazebo (não é namespace) |
@@ -146,6 +164,7 @@ Argumentos úteis:
 | `x`, `y`, `yaw` | `0`, `0`, `0` | pose inicial do robô (HOME) |
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
 | `nav2_params_file` | `config/nav2_params.yaml` | parâmetros do Nav2 |
+| `challenge_config_file` | `config/challenge.yaml` | configuração do desafio |
 | `arrival_tolerance` | `0.65` | tolerância do avaliador |
 | `max_time_sec` | `600.0` | tempo máximo do projeto |
 | `dynamic_event_delay_sec` | `45.0` | atraso do evento dinâmico |
