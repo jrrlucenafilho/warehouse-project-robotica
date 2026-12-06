@@ -79,6 +79,9 @@ def _arena_include(context, *args, **kwargs):
             "dynamic_event_delay_sec": LaunchConfiguration("dynamic_event_delay_sec"),
             # Empty keeps dynamic_event.enabled from challenge.yaml.
             "enable_dynamic_event": "" if mode == "full" else "false",
+            # Gazebo markers (signs and objective ring) only; the evaluator
+            # scores by pose either way.  Empty keeps challenge.yaml.
+            "visual_debug": LaunchConfiguration("visual_debug"),
         }.items(),
     )
     return [LogInfo(msg="Modo da prova: %s (%s)" % (mode, label)), arena]
@@ -120,6 +123,8 @@ def generate_launch_description():
             "params_file": LaunchConfiguration("nav2_params_file"),
             "use_sim_time": sim_time,
             "autostart": "true",
+            # Only the AMCL logger changes level; the rest of Nav2 stays at info.
+            "log_level": ["amcl:=", LaunchConfiguration("amcl_log_level")],
         }.items(),
     )
 
@@ -204,6 +209,14 @@ def generate_launch_description():
             DeclareLaunchArgument("z", default_value="0.02"),
             DeclareLaunchArgument("yaw", default_value="0.0"),
             DeclareLaunchArgument("map", default_value=_default_map()),
+            # AMCL log level; amcl_log_level:=debug logs every filter update
+            # (useful to investigate localization, but costs CPU/terminal I/O).
+            DeclareLaunchArgument("amcl_log_level", default_value="info"),
+            DeclareLaunchArgument(
+                "visual_debug",
+                default_value="",
+                description="false: no Gazebo markers (signs/ring); empty: challenge.yaml",
+            ),
             DeclareLaunchArgument(
                 "nav2_params_file",
                 default_value=os.path.join(pkg_share, "config", "nav2_params.yaml"),

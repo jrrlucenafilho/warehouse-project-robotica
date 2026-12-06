@@ -164,6 +164,16 @@ cd /home/jrrlu/Downloads/warehouse_task_challenge   # ou o caminho do seu clone
 Use `headless:=false show_rviz:=true` para abrir Gazebo e RViz; o
 `rqt_console` abre por padrão (`show_rqt_console:=true`).
 
+Cada execução do `run.sh` grava seus logs em `log/runs/<data-hora>/` (e
+`log/runs/latest` aponta para a mais recente):
+
+- `terminal.log` — tudo o que apareceu no terminal, sem códigos de cor;
+- `ros/` — o `launch.log` e um arquivo por nó (planejador, AMCL, Nav2, avaliador);
+- `run_info.txt` — data, commit, argumentos e código de saída.
+
+Encerre com **um** Ctrl+C e espere os nós terminarem, para que as últimas
+mensagens sejam gravadas. Use `RUN_LOGS=0 ./scripts/run.sh ...` para não salvar.
+
 O planejador chama `/challenge04/start` automaticamente assim que a missão e a
 pose do robô estiverem disponíveis. Para iniciar manualmente:
 
@@ -200,6 +210,7 @@ com obstáculos ativos e `mapping_mode: false`.
 | `x`, `y`, `yaw` | `0`, `0`, `0` | pose inicial do robô (HOME) |
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
 | `nav2_params_file` | `config/nav2_params.yaml` | parâmetros do Nav2 |
+| `amcl_log_level` | `info` | nível de log só do AMCL (`debug` registra cada atualização do filtro) |
 | `challenge_config_file` | `config/challenge.yaml` | configuração do desafio |
 | `mode` | `full` | `full` = T1–T7/30 pontos; `demo` = T1–T5/21 pontos |
 | `arrival_tolerance` | `0.65` | tolerância do avaliador |

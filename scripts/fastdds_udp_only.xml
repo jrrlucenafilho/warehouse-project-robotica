@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Fast DDS profile used by scripts/run.sh: UDP loopback only, no shared memory.
+
+  In several runs the controller_server stopped receiving AMCL's map->odom
+  (Nav2: "Transform data too old ... Transform time" frozen) while the planner
+  and the other Nav2 nodes kept receiving it.  It always happened around heavy
+  moments (evasion manoeuvres, recoveries) on WSL.  Fast DDS's shared-memory
+  transport can drop a reader for good when its process stalls (a starved
+  process misses the port health check); UDP retransmits instead.
+  Set FASTDDS_SHM=1 when calling run.sh to go back to the default transports.
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>udp_only</transport_id>
+      <type>UDPv4</type>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="udp_only_participant" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>udp_only</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>
