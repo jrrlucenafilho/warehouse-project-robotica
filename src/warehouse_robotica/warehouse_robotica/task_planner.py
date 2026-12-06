@@ -1031,8 +1031,10 @@ class MissionContext:
             return False
 
         # A scan that does not fit the map at this pose is decisive.
+        metrics = None
         if self.scan_match_enabled:
-            if not self.scan_pose_ok(self.scan_map_metrics(self.last_scan)):
+            metrics = self.scan_map_metrics(self.last_scan)
+            if not self.scan_pose_ok(metrics):
                 return False
 
         covariance_ok = math.sqrt(self.amcl_cov_xy) <= 0.90
@@ -1046,14 +1048,40 @@ class MissionContext:
 
         if covariance_ok and prediction_ok:
             return True
-        if not self.scan_match_enabled:
+        if not self.scan_match_enabled or metrics is None:
             return False
+
         # A collision can shove the robot further than the odometry anchor and
-        # leave the particle cloud broad along a corridor even though its mean
-        # already matches the static map.  When the scan is consistent and the
-        # mean has been stable for a moment, trust the scan; the caller then
-        # re-publishes /initialpose with a tight covariance to collapse AMCL.
-        return self.pose_stable_for >= 0.8
+        # leave the particle cloud broad along a corridor.  Accept a stable
+        # mean only when the scan is *strongly* consistent and the Gauss-Newton
+        # matcher agrees with it; a weak match in a symmetric shelf row must
+        # not re-anchor AMCL to a wrong pose.
+        ratio, inliers, inside, total, through, through_ratio = metrics
+        if ratio < 0.55 or through_ratio > 0.25:
+            return False
+        if self.pose_stable_for < 1.0:
+            return False
+        refined = self.refine_pose(
+            self.last_scan, (x, y, self.robot_yaw)
+        )
+        if refined is None:
+            return False
+        pose, score = refined
+        moved = math.hypot(pose[0] - x, pose[1] - y)
+        turned = abs(_angle_difference(pose[2], self.robot_yaw))
+        if score >= 0.65 and moved <= 0.40 and turned <= 0.20:
+            self.node.get_logger().warning(
+                "[MISSAO] Recuperacao aceita pelo scan: %.0f%% inliers, "
+                "%.0f%% atraves de parede, cov %.2f m, alinhamento %.0f%%."
+                % (
+                    100.0 * ratio,
+                    100.0 * through_ratio,
+                    math.sqrt(self.amcl_cov_xy),
+                    100.0 * score,
+                )
+            )
+            return True
+        return False
 
     def request_pose_recovery(
         self, reason: str, rescan: bool = False, new_event: bool = True

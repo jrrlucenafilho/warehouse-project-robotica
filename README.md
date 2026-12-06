@@ -433,8 +433,10 @@ repetidas e o AMCL pode convergir para a linha errada com covariância baixa.
 - **Validação na recuperação:** o critério decisivo é o scan contra o mapa.
   Covariância alta do AMCL não bloqueia sozinha: depois de um empurrão de
   carrinho o filtro pode continuar espalhado no corredor mesmo com a média
-  correta. Se o scan confere com o mapa e a média fica estável por ~0,8 s, a
-  pose é aceita, o `/initialpose` é republicado com covariância baixa
+  correta. A pose só é aceita se o scan confere **fortemente** com o mapa
+  (≥ 55% inliers e ≤ 25% de raios atravessando parede), se o matcher
+  Gauss-Newton concorda (≥ 65%, ≤ 0,40 m e ≤ 0,20 rad) e se a média fica
+  estável por ≥ 1 s. Aí o `/initialpose` é republicado com covariância baixa
   (reancorando o filtro e a odometria) e a missão retoma. Se após 3 ciclos nada
   validar, ele para em vez de dirigir errado; a espera é reavaliada a cada 1 s
   e o robô retoma sozinho quando a pose volta a ser válida.
