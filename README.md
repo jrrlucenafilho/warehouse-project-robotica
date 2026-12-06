@@ -123,23 +123,21 @@ source install/setup.bash
 
 ## 3. Como executar
 
-### 3.1 Execução completa (recomendada)
+### 3.1 Versão completa — 30 pontos (T1–T7)
 
-Esta é a versão do projeto com o pacote do professor **v0.4.9** e a missão
-completa de **30 pontos**: T1–T5, evento dinâmico em 45 s e T6–T7. Para a
-versão curta do vídeo do professor (T1–T5, 21 pontos), veja a
-**seção 3.2 — Modo demonstração**.
+É a versão avaliada do projeto, com o pacote do professor **v0.4.9** (commit
+`d9b3a7b`) e o `challenge.yaml` do repositório:
 
-A configuração da missão usada nesta execução está em
-[challenge.yaml](src/warehouse_task_challenge/config/challenge.yaml).
-Com `challenge.require_plan_submission: true`, o planejador da equipe envia
-a sequência de tarefas para o avaliador verificar. Com
-`dynamic_event.enabled: true`, a prova começa com cinco tarefas e o evento
-dinâmico acrescenta T6 e T7 durante a execução.
+- `challenge.require_plan_submission: true` — a equipe envia o plano e espera `PLAN_ACCEPTED`;
+- `dynamic_event.enabled: true` — em 45 s o evento bloqueia `PACK_A` e adiciona T6/T7;
+- `dynamic_obstacles.enabled: true` e `simulation.mapping_mode: false` — três obstáculos móveis no corredor.
+
+Para a versão curta do vídeo do professor (T1–T5, 21 pontos), veja a
+**seção 3.2 — Versão demonstração**.
 
 As estações e as atribuições das tarefas são predefinidas
-(`mission.randomize: false`). Os obstáculos móveis ficam habilitados
-(`dynamic_obstacles.enabled: true`, `simulation.mapping_mode: false`).
+(`mission.randomize: false`); os três obstáculos móveis percorrem os corredores
+durante toda a missão.
 
 Antes de cada execução, limpe processos que possam ter sobrado de uma corrida
 anterior. Um `kill -9` no `ros2 launch` deixa o `gzserver`, o avaliador, o
@@ -148,28 +146,39 @@ publicando `/challenge04/mission` (muitas vezes já em fase `DYNAMIC`), movem os
 carrinhos e respondem aos serviços de ciclo de vida. O resultado é uma missão
 fantasma, RViz vazio e relocalizações sem fim.
 
+Comandos, a partir da raiz do repositório:
+
 ```bash
+cd /home/jrrlu/Downloads/warehouse_task_challenge   # ou o caminho do seu clone
+
+# 1) compilar (primeira vez ou após mudar código/configuração)
+./scripts/build.sh
+
+# 2) limpar processos de execuções anteriores
 ./scripts/cleanup.sh
+
+# 3) subir tudo: Gazebo, avaliador, robô, Nav2, planejador, RViz e rqt_console
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=true
 ```
 
-Depois, um único comando sobe o **Gazebo com interface**, o avaliador, o robô
-diferencial, o Nav2, o planejador, o **RViz** e o **rqt_console**:
-
-```bash
-source install/setup.bash
-ros2 launch warehouse_robotica solution.launch.py headless:=false show_rviz:=true
-```
-
-Sempre rode com `headless:=false show_rviz:=true` para que as três interfaces
-(Gazebo, RViz e rqt_console) fiquem visíveis durante a demonstração.
+Use `headless:=false show_rviz:=true` para abrir Gazebo e RViz; o
+`rqt_console` abre por padrão (`show_rqt_console:=true`).
 
 O planejador chama `/challenge04/start` automaticamente assim que a missão e a
 pose do robô estiverem disponíveis. Para iniciar manualmente:
 
 ```bash
-ros2 launch warehouse_robotica solution.launch.py auto_start:=false
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=false
 # em outro terminal:
 ros2 service call /challenge04/start std_srvs/srv/Trigger "{}"
+```
+
+Em outro terminal, consulte a pontuação a qualquer momento:
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 service call /challenge04/get_score std_srvs/srv/Trigger "{}"
 ```
 
 Argumentos úteis:
@@ -196,54 +205,68 @@ com obstáculos ativos e `mapping_mode: false`.
 | `max_time_sec` | `600.0` | tempo máximo do projeto |
 | `dynamic_event_delay_sec` | `45.0` | atraso do evento dinâmico |
 
-### 3.2 Modo demonstração (T1–T5, 21 pontos)
+### 3.2 Versão demonstração — 21 pontos (T1–T5)
 
 O vídeo do professor mostra a versão curta da prova: apenas as cinco tarefas
-iniciais, sem o evento dinâmico. Nesse modo o avaliador encerra sozinho depois
-de T5 com `COMPLETED INITIAL MISSION` e a pontuação máxima passa de 30 para 21
-(sem os pontos de replanejamento dinâmico e de rota dinâmica).
+iniciais, sem o evento dinâmico. O avaliador encerra sozinho depois de T5 com
+`COMPLETED_INITIAL_MISSION` e o teto cai de 30 para 21 (sem os pontos de
+replanejamento dinâmico e de rota dinâmica). Os três carrinhos continuam se
+movendo: `dynamic_obstacles` é independente do evento.
 
-Para rodar essa versão, desligue o evento em
-`src/warehouse_task_challenge/config/challenge.yaml` (mantenha
-`require_plan_submission: true`, que é o modo do nosso planejador):
+**Opção A — editar o `challenge.yaml` do repositório (mais simples)**
+
+Em `src/warehouse_task_challenge/config/challenge.yaml`, troque:
 
 ```yaml
 dynamic_event:
   enabled: false
 ```
 
-Depois execute normalmente:
+E rode:
 
 ```bash
 ./scripts/cleanup.sh
 ./scripts/run.sh headless:=false show_rviz:=true auto_start:=true
 ```
 
-Saída esperada no terminal (formato do avaliador):
+**Opção B — sem alterar o repositório (cópia de configuração)**
+
+Copie a pasta `config/` inteira (o `dynamic_obstacles.json` é lido ao lado do
+`challenge.yaml`), desligue o evento e passe o arquivo no launch:
+
+```bash
+mkdir -p /tmp/challenge_demo
+cp src/warehouse_task_challenge/config/{challenge.yaml,mission.json,stations.json,dynamic_obstacles.json,dynamic_obstacles.sdf} /tmp/challenge_demo/
+
+python3 - <<'PY'
+import yaml
+path = "/tmp/challenge_demo/challenge.yaml"
+cfg = yaml.safe_load(open(path))
+cfg["dynamic_event"]["enabled"] = False
+yaml.safe_dump(cfg, open(path, "w"), sort_keys=False, allow_unicode=True)
+PY
+
+./scripts/cleanup.sh
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=true \
+  challenge_config_file:=/tmp/challenge_demo/challenge.yaml
+```
+
+Saída esperada (as duas opções):
 
 ```text
 [AVALIADOR] Tarefa T5 validada ... total=5/5
 [AVALIADOR] Objetivo visual: DONE em HOME (ALL_TASKS_COMPLETED)
-[AVALIADOR] Prova 04 finalizada: COMPLETED INITIAL MISSION - 20.xx/21.0
+[AVALIADOR] Prova 04 finalizada: COMPLETED_INITIAL_MISSION - 20.xx/21.0
 ```
 
-Para voltar à missão completa do projeto (T1–T7, 30 pontos), restaure:
+Para voltar à versão de 30 pontos: na Opção A, restaure
+`dynamic_event.enabled: true`; na Opção B, basta rodar o comando da
+**seção 3.1** (sem `challenge_config_file`).
 
-```yaml
-dynamic_event:
-  enabled: true
-```
-
-> Observação: o vídeo do professor também usa
-> `challenge.require_plan_submission: false` (sequência automática do
-> avaliador). Aqui mantemos `true`, porque é o modo avaliado e o planejador da
-> equipe envia o plano. A diferença não altera o teto de 21 pontos.
-
-> Se rodar com uma cópia do `challenge.yaml` fora de `config/` (argumento
-> `challenge_config_file`), copie também `dynamic_obstacles.json` e
-> `dynamic_obstacles.sdf` para a mesma pasta: o gerenciador de obstáculos
-> resolve esses arquivos ao lado do YAML e encerra se não os encontrar (os
-> carrinhos ficam parados).
+> O vídeo do professor também usa `challenge.require_plan_submission: false`
+> (sequência automática do avaliador). Aqui mantemos `true`, porque é o modo
+> avaliado e o planejador da equipe envia o plano; isso não altera o teto de
+> 21 pontos.
 
 ### 3.3 Execução em partes
 
