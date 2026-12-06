@@ -422,6 +422,32 @@ python3 -c "import yaml; yaml.safe_load(open('src/warehouse_robotica/config/nav2
 ./scripts/verify_challenge_unmodified.sh
 ```
 
+### Árvore de TF
+
+Com a simulação em execução, imprima a árvore completa de TF no terminal:
+
+```bash
+./scripts/tf_tree.sh
+# ou, diretamente:
+ros2 run warehouse_robotica tf_tree --ros-args -p duration_sec:=6.0
+```
+
+A saída mostra todos os frames, com `map`/`odom` na raiz:
+
+```text
+TF tree (N frames)
+
+map
+└── odom
+    └── base_footprint
+        └── base_link
+            ├── camera_link
+            ├── imu_link
+            ├── laser
+            ├── left_wheel
+            └── right_wheel
+```
+
 Validação de integração (01/12/2026, Gazebo + Nav2 + avaliador):
 
 ```bash

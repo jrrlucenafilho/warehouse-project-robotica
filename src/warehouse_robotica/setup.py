@@ -28,6 +28,7 @@ setup(
         "console_scripts": [
             "task_planner = warehouse_robotica.task_planner:main",
             "startup_supervisor = warehouse_robotica.startup_supervisor:main",
+            "tf_tree = warehouse_robotica.tf_tree:main",
         ]
     },
 )
