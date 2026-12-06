@@ -31,7 +31,7 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import ClearEntireCostmap
-from nav_msgs.msg import OccupancyGrid, Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
@@ -367,7 +367,12 @@ class MissionContext:
         self.recovery_attempts = 0
         self.recovery_cycles = 0
         self.recovery_hold = False
+        self.recovery_hold_checked_at = 0.0
         self.recovery_resume_pending = False
+        self.replan_requested = False
+        self.last_replan_request = 0.0
+        self.pose_stable_since = time.monotonic()
+        self.last_stability_pose = None
         self.rescan_active = False
         self.rescan_until = 0.0
         self.rescan_started = 0.0
@@ -700,6 +705,28 @@ class MissionContext:
             self.anchor_yaw + dyaw,
         )
 
+    def note_pose_stability(self, now: float) -> None:
+        """Track how long the AMCL mean has stayed put (recovery only)."""
+        if self.robot_xy is None:
+            self.last_stability_pose = None
+            self.pose_stable_since = now
+            return
+        current = (self.robot_xy[0], self.robot_xy[1], self.robot_yaw)
+        if self.last_stability_pose is None:
+            self.last_stability_pose = current
+            self.pose_stable_since = now
+            return
+        previous = self.last_stability_pose
+        moved = math.hypot(current[0] - previous[0], current[1] - previous[1])
+        turned = abs(_angle_difference(current[2], previous[2]))
+        if moved > 0.20 or turned > 0.10:
+            self.last_stability_pose = current
+            self.pose_stable_since = now
+
+    @property
+    def pose_stable_for(self) -> float:
+        return time.monotonic() - self.pose_stable_since
+
     def pose_prediction_error(self) -> float:
         """Distance between AMCL and the odometry-dead-reckoned anchor."""
         predicted = self.predicted_pose()
@@ -1002,21 +1029,31 @@ class MissionContext:
         x, y = self.robot_xy
         if not self.map_contains(x, y):
             return False
-        if math.sqrt(self.amcl_cov_xy) > 0.90:
-            return False
-        if self.amcl_cov_yaw is not None and math.sqrt(self.amcl_cov_yaw) > 0.80:
-            return False
-        predicted = self.predicted_pose()
-        if predicted is not None and self.recovery_position_tolerance > 0.0:
-            # A symmetric shelf row can produce a low-covariance pose that is
-            # several metres away from the odometry prediction.  Reject it.
-            error = math.hypot(x - predicted[0], y - predicted[1])
-            if error > self.recovery_position_tolerance:
-                return False
+
+        # A scan that does not fit the map at this pose is decisive.
         if self.scan_match_enabled:
             if not self.scan_pose_ok(self.scan_map_metrics(self.last_scan)):
                 return False
-        return True
+
+        covariance_ok = math.sqrt(self.amcl_cov_xy) <= 0.90
+        if self.amcl_cov_yaw is not None:
+            covariance_ok = covariance_ok and math.sqrt(self.amcl_cov_yaw) <= 0.80
+        prediction_ok = True
+        predicted = self.predicted_pose()
+        if predicted is not None and self.recovery_position_tolerance > 0.0:
+            error = math.hypot(x - predicted[0], y - predicted[1])
+            prediction_ok = error <= self.recovery_position_tolerance
+
+        if covariance_ok and prediction_ok:
+            return True
+        if not self.scan_match_enabled:
+            return False
+        # A collision can shove the robot further than the odometry anchor and
+        # leave the particle cloud broad along a corridor even though its mean
+        # already matches the static map.  When the scan is consistent and the
+        # mean has been stable for a moment, trust the scan; the caller then
+        # re-publishes /initialpose with a tight covariance to collapse AMCL.
+        return self.pose_stable_for >= 0.8
 
     def request_pose_recovery(
         self, reason: str, rescan: bool = False, new_event: bool = True
@@ -1052,6 +1089,7 @@ class MissionContext:
             self.relocalize_until = now + 2.0
         self.nav2.cancel()
         self.stop_velocity()
+        self.node.clear_plan_display()
         self.node.clear_costmaps()
         self.node.reinitialize_global_localization()
         self.node.get_logger().warning(
@@ -1070,6 +1108,29 @@ class MissionContext:
         """
         if self.recovery_hold:
             now = time.monotonic()
+            # A later scan-match correction (or a cart moving away) can make
+            # the pose valid again.  Re-check instead of holding forever.
+            if now - self.recovery_hold_checked_at >= 1.0:
+                self.recovery_hold_checked_at = now
+                if self.amcl_valid():
+                    self.recovery_hold = False
+                    self.relocalize_pending = False
+                    self.rescan_active = False
+                    self.recovery_attempts = 0
+                    self.recovery_cycles = 0
+                    self.recovery_resume_pending = True
+                    self.recovery_locked_until = now + self.recovery_lock
+                    self.node._publish_initial_pose(
+                        self.robot_xy[0], self.robot_xy[1], self.robot_yaw,
+                        cov_xy=0.25, cov_yaw=0.10,
+                    )
+                    self.suppress_amcl_jump_until = now + 2.0
+                    self.update_pose_baseline()
+                    self.node.get_logger().info(
+                        "[MISSAO] Pose voltou a conferir com o mapa; "
+                        "retomando a missao."
+                    )
+                    return False
             if now - self.scan_match_last_log > 5.0:
                 self.scan_match_last_log = now
                 self.node.get_logger().error(
@@ -1110,6 +1171,11 @@ class MissionContext:
 
         if self.amcl_valid():
             self.relocalize_pending = False
+            self.node._publish_initial_pose(
+                self.robot_xy[0], self.robot_xy[1], self.robot_yaw,
+                cov_xy=0.25, cov_yaw=0.10,
+            )
+            self.suppress_amcl_jump_until = now + 2.0
             self.update_pose_baseline()
             self.recovery_locked_until = now + self.recovery_lock
             self.recovery_attempts = 0
@@ -1248,6 +1314,14 @@ class MissionContext:
         return found
 
     def reset_runtime(self) -> None:
+        self.recovery_hold = False
+        self.recovery_hold_checked_at = 0.0
+        self.relocalize_pending = False
+        self.rescan_active = False
+        self.recovery_attempts = 0
+        self.recovery_cycles = 0
+        self.recovery_resume_pending = False
+        self.replan_requested = False
         self.completed.clear()
         self.started = False
         self.finished = False
@@ -1330,6 +1404,7 @@ class TaskPlannerNode(Node):
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
         self.command_pub = self.create_publisher(String, "/challenge04/commands", 50)
+        self.plan_pub = self.create_publisher(Path, "/plan", 10)
         self.cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.initialpose_pub = self.create_publisher(
             PoseWithCovarianceStamped, "/initialpose", 10
@@ -1520,6 +1595,7 @@ class TaskPlannerNode(Node):
             float(msg.pose.covariance[0]), float(msg.pose.covariance[7])
         )
         self.ctx.amcl_cov_yaw = float(msg.pose.covariance[35])
+        self.ctx.note_pose_stability(now)
         self.ctx.note_progress()
         if not self.ctx.broad_initial_pose_sent:
             self.ctx.broad_initial_pose_sent = True
@@ -1561,6 +1637,11 @@ class TaskPlannerNode(Node):
             )
             if self.ctx.scan_pose_ok(metrics) and prediction_ok:
                 self.ctx.update_pose_baseline()
+                if (
+                    self.ctx.nav2.state in (Nav2Bridge.ACCEPTING, Nav2Bridge.ACTIVE)
+                    and now - self.ctx.last_replan_request >= 3.0
+                ):
+                    self.ctx.replan_requested = True
                 self.get_logger().info(
                     "[MISSAO] Salto AMCL de %.2f m aceito: scan/mapa confere "
                     "(%.0f%% inliers, %.0f%% atraves de parede)."
@@ -1703,6 +1784,11 @@ class TaskPlannerNode(Node):
                     ctx.suppress_amcl_jump_until = now + 2.0
                     ctx.update_pose_baseline()
                     ctx.scan_mismatch_count = 0
+                    if (
+                        ctx.nav2.state in (Nav2Bridge.ACCEPTING, Nav2Bridge.ACTIVE)
+                        and now - ctx.last_replan_request >= 3.0
+                    ):
+                        ctx.replan_requested = True
                     self.get_logger().info(
                         "[MISSAO] Correcao de curso por scan matching: "
                         "dx=%.2f m, dyaw=%.0f graus, alinhamento %.0f%% "
@@ -1740,6 +1826,13 @@ class TaskPlannerNode(Node):
                 "%.0f%% raios atraves de parede (%d/%d)."
                 % (100.0 * ratio, 100.0 * through_ratio, through, inside)
             )
+
+    def clear_plan_display(self) -> None:
+        """Clear the last global path so RViz does not show a detached plan."""
+        msg = Path()
+        msg.header.frame_id = "map"
+        msg.header.stamp = self.get_clock().now().to_msg()
+        self.plan_pub.publish(msg)
 
     def clear_costmaps(self) -> None:
         self.get_logger().warning("[MISSAO] Limpando os costmaps locais/globais.")
@@ -2191,6 +2284,7 @@ class NavigateToStation(RosBehaviour):
         self.spin_until = 0.0
         self.timeout_recoveries = 0
         ctx.recovery_resume_pending = False
+        ctx.replan_requested = False
         ctx.reset_progress()
         mission = ctx.mission or {}
         self.blocked = self.station in set(mission.get("blocked_stations") or [])
@@ -2266,6 +2360,21 @@ class NavigateToStation(RosBehaviour):
             self.start_time = time.monotonic()
             self.nav_done_at = None
             ctx.reset_progress()
+            self._start_navigation()
+            return Status.RUNNING
+
+        if ctx.replan_requested:
+            ctx.replan_requested = False
+            ctx.last_replan_request = time.monotonic()
+            ctx.nav2.cancel()
+            ctx.stop_velocity()
+            self.nav_done_at = None
+            ctx.reset_progress()
+            self.log(
+                "info",
+                "Pose corrigida durante a navegacao; replanejando rota para %s.",
+                self.station,
+            )
             self._start_navigation()
             return Status.RUNNING
 
