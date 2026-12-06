@@ -125,6 +125,11 @@ source install/setup.bash
 
 ### 3.1 Execução completa (recomendada)
 
+Esta é a versão do projeto com o pacote do professor **v0.4.9** e a missão
+completa de **30 pontos**: T1–T5, evento dinâmico em 45 s e T6–T7. Para a
+versão curta do vídeo do professor (T1–T5, 21 pontos), veja a
+**seção 3.2 — Modo demonstração**.
+
 A configuração da missão usada nesta execução está em
 [challenge.yaml](src/warehouse_task_challenge/config/challenge.yaml).
 Com `challenge.require_plan_submission: true`, o planejador da equipe envia
@@ -191,7 +196,50 @@ com obstáculos ativos e `mapping_mode: false`.
 | `max_time_sec` | `600.0` | tempo máximo do projeto |
 | `dynamic_event_delay_sec` | `45.0` | atraso do evento dinâmico |
 
-### 3.2 Execução em partes
+### 3.2 Modo demonstração (T1–T5, 21 pontos)
+
+O vídeo do professor mostra a versão curta da prova: apenas as cinco tarefas
+iniciais, sem o evento dinâmico. Nesse modo o avaliador encerra sozinho depois
+de T5 com `COMPLETED INITIAL MISSION` e a pontuação máxima passa de 30 para 21
+(sem os pontos de replanejamento dinâmico e de rota dinâmica).
+
+Para rodar essa versão, desligue o evento em
+`src/warehouse_task_challenge/config/challenge.yaml` (mantenha
+`require_plan_submission: true`, que é o modo do nosso planejador):
+
+```yaml
+dynamic_event:
+  enabled: false
+```
+
+Depois execute normalmente:
+
+```bash
+./scripts/cleanup.sh
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=true
+```
+
+Saída esperada no terminal (formato do avaliador):
+
+```text
+[AVALIADOR] Tarefa T5 validada ... total=5/5
+[AVALIADOR] Objetivo visual: DONE em HOME (ALL_TASKS_COMPLETED)
+[AVALIADOR] Prova 04 finalizada: COMPLETED INITIAL MISSION - 20.xx/21.0
+```
+
+Para voltar à missão completa do projeto (T1–T7, 30 pontos), restaure:
+
+```yaml
+dynamic_event:
+  enabled: true
+```
+
+> Observação: o vídeo do professor também usa
+> `challenge.require_plan_submission: false` (sequência automática do
+> avaliador). Aqui mantemos `true`, porque é o modo avaliado e o planejador da
+> equipe envia o plano. A diferença não altera o teto de 21 pontos.
+
+### 3.3 Execução em partes
 
 Caso o professor já tenha aberto o mundo/avaliador:
 
@@ -213,7 +261,7 @@ ros2 run warehouse_robotica task_planner --ros-args \
 ros2 run rqt_console rqt_console
 ```
 
-### 3.3 Build somente dos pacotes deste repositório
+### 3.4 Build somente dos pacotes deste repositório
 
 Se o workspace tiver outros pacotes e você quiser compilar apenas estes:
 
