@@ -60,5 +60,8 @@ tf_tree_frames.*
 *.png.tmp
 *.pgm.tmp
 
+# Raw high-bitrate screen recordings (compressed MP4s in videos/ are versioned)
+videos/*.webm
+
 # External simulation world (clone into src/ - not part of this project)
 src/aws_robomaker_small_warehouse_world/

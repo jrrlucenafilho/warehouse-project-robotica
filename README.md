@@ -578,13 +578,12 @@ Resultado: **29,60/30**, 7/7 tarefas, 71,03 s, sem tentativa de navegar para
 
 ## 8. Pontuação e vídeo
 
-> **Execução validada; falta apenas o link do vídeo.**
-
 | Item | Valor |
 |---|---|
 | Data da execução | 01/12/2026 |
 | Pontuação final (`/challenge04/get_score`) | **29,60 / 30** (no instante do término) |
-| Link do vídeo | _a preencher após a gravação_ |
+| Vídeo — execução completa (T1–T7, 30 pontos) | [`videos/warehouse_30.mp4`](videos/warehouse_30.mp4) — 101 s |
+| Vídeo — demonstração (T1–T5, 21 pontos) | [`videos/warehouse_21.mp4`](videos/warehouse_21.mp4) — 61 s |
 | Tempo de execução | 71,03 s |
 | Tarefas concluídas | 7/7 (T1–T7) |
 | Plano inicial / dinâmico | válidos (ratios ≈0,98 / ≈0,99) |
