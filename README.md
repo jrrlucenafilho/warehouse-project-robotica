@@ -45,11 +45,33 @@ warehouse-project-robotica/
 ```
 
 O pacote `warehouse_task_challenge` fica em `src/` para que o repositório seja
-um workspace ROS 2 padrão. Atualizado para v0.4.9, e seu `challenge.yaml`
-foi ajustado para a missão completa da equipe. O manifesto de checksums em
-[`docs/checksums_original.sha256`](docs/checksums_original.sha256) e um script
-de verificação em [`scripts/verify_challenge_unmodified.sh`](scripts/verify_challenge_unmodified.sh)
-ainda se referem à versão antiga `866d0e0`; não validam a atualização v0.4.9.
+um workspace ROS 2 padrão. Está atualizado para a versão do professor
+**v0.4.9**, do repositório
+[`davihdsantos/warehouse_task_challenge`](https://github.com/davihdsantos/warehouse_task_challenge)
+(commit `d9b3a7b`). O único arquivo adaptado é `config/challenge.yaml`, que o
+próprio professor manda editar: nome do robô, envio de plano e evento dinâmico.
+
+O baseline [`docs/checksums_original.sha256`](docs/checksums_original.sha256)
+é gerado a partir do upstream e o script
+[`scripts/verify_challenge_unmodified.sh`](scripts/verify_challenge_unmodified.sh)
+compara o pacote com ele. Para atualizar o baseline depois de uma nova versão
+do professor, use
+[`scripts/update_upstream_baseline.sh`](scripts/update_upstream_baseline.sh):
+
+```bash
+# Confere o pacote contra o baseline do upstream (offline)
+./scripts/verify_challenge_unmodified.sh
+
+# Clona o repositório do professor e compara ao vivo
+./scripts/verify_challenge_unmodified.sh --upstream
+
+# Refaz o baseline a partir do upstream (após atualização do professor)
+./scripts/update_upstream_baseline.sh
+```
+
+O script falha se qualquer arquivo do upstream for alterado, e no modo
+`--upstream` também verifica o `challenge.yaml`: as chaves precisam ser as
+mesmas do professor e só os três valores da equipe podem diferir.
 
 ---
 
@@ -101,18 +123,21 @@ source install/setup.bash
 
 ## 3. Como executar
 
-### 3.1 Execução completa (recomendada)
+### 3.1 Versão completa — 30 pontos (T1–T7)
 
-A configuração da missão usada nesta execução está em
-[challenge.yaml](src/warehouse_task_challenge/config/challenge.yaml).
-Com `challenge.require_plan_submission: true`, o planejador da equipe envia
-a sequência de tarefas para o avaliador verificar. Com
-`dynamic_event.enabled: true`, a prova começa com cinco tarefas e o evento
-dinâmico acrescenta T6 e T7 durante a execução.
+É o modo padrão (`mode:=full`): a versão avaliada do projeto, com o pacote do
+professor **v0.4.9** (commit `d9b3a7b`) e o `challenge.yaml` do repositório:
+
+- `challenge.require_plan_submission: true` — a equipe envia o plano e espera `PLAN_ACCEPTED`;
+- `dynamic_event.enabled: true` — em 45 s o evento bloqueia `PACK_A` e adiciona T6/T7;
+- `dynamic_obstacles.enabled: true` e `simulation.mapping_mode: false` — três obstáculos móveis no corredor.
+
+Para a versão curta do vídeo do professor (T1–T5, 21 pontos), veja a
+**seção 3.2 — Versão demonstração**.
 
 As estações e as atribuições das tarefas são predefinidas
-(`mission.randomize: false`). Os obstáculos móveis ficam habilitados
-(`dynamic_obstacles.enabled: true`, `simulation.mapping_mode: false`).
+(`mission.randomize: false`); os três obstáculos móveis percorrem os corredores
+durante toda a missão.
 
 Antes de cada execução, limpe processos que possam ter sobrado de uma corrida
 anterior. Um `kill -9` no `ros2 launch` deixa o `gzserver`, o avaliador, o
@@ -121,28 +146,39 @@ publicando `/challenge04/mission` (muitas vezes já em fase `DYNAMIC`), movem os
 carrinhos e respondem aos serviços de ciclo de vida. O resultado é uma missão
 fantasma, RViz vazio e relocalizações sem fim.
 
+Comandos, a partir da raiz do repositório:
+
 ```bash
+cd /home/jrrlu/Downloads/warehouse_task_challenge   # ou o caminho do seu clone
+
+# 1) compilar (primeira vez ou após mudar código/configuração)
+./scripts/build.sh
+
+# 2) limpar processos de execuções anteriores
 ./scripts/cleanup.sh
+
+# 3) subir tudo: Gazebo, avaliador, robô, Nav2, planejador, RViz e rqt_console
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=true
 ```
 
-Depois, um único comando sobe o **Gazebo com interface**, o avaliador, o robô
-diferencial, o Nav2, o planejador, o **RViz** e o **rqt_console**:
-
-```bash
-source install/setup.bash
-ros2 launch warehouse_robotica solution.launch.py headless:=false show_rviz:=true
-```
-
-Sempre rode com `headless:=false show_rviz:=true` para que as três interfaces
-(Gazebo, RViz e rqt_console) fiquem visíveis durante a demonstração.
+Use `headless:=false show_rviz:=true` para abrir Gazebo e RViz; o
+`rqt_console` abre por padrão (`show_rqt_console:=true`).
 
 O planejador chama `/challenge04/start` automaticamente assim que a missão e a
 pose do robô estiverem disponíveis. Para iniciar manualmente:
 
 ```bash
-ros2 launch warehouse_robotica solution.launch.py auto_start:=false
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=false
 # em outro terminal:
 ros2 service call /challenge04/start std_srvs/srv/Trigger "{}"
+```
+
+Em outro terminal, consulte a pontuação a qualquer momento:
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 service call /challenge04/get_score std_srvs/srv/Trigger "{}"
 ```
 
 Argumentos úteis:
@@ -165,11 +201,54 @@ com obstáculos ativos e `mapping_mode: false`.
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
 | `nav2_params_file` | `config/nav2_params.yaml` | parâmetros do Nav2 |
 | `challenge_config_file` | `config/challenge.yaml` | configuração do desafio |
+| `mode` | `full` | `full` = T1–T7/30 pontos; `demo` = T1–T5/21 pontos |
 | `arrival_tolerance` | `0.65` | tolerância do avaliador |
 | `max_time_sec` | `600.0` | tempo máximo do projeto |
 | `dynamic_event_delay_sec` | `45.0` | atraso do evento dinâmico |
 
-### 3.2 Execução em partes
+### 3.2 Versão demonstração — 21 pontos (T1–T5)
+
+O vídeo do professor mostra a versão curta da prova: apenas as cinco tarefas
+iniciais, sem o evento dinâmico. O avaliador encerra sozinho depois de T5 com
+`COMPLETED_INITIAL_MISSION` e o teto cai de 30 para 21 (sem os pontos de
+replanejamento dinâmico e de rota dinâmica). Os três carrinhos continuam se
+movendo: `dynamic_obstacles` é independente do evento.
+
+Não é preciso editar `challenge.yaml`: basta passar `mode:=demo` no launch.
+
+```bash
+./scripts/cleanup.sh
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=true mode:=demo
+```
+
+O `mode:=demo` repassa `enable_dynamic_event:=false` ao `arena.launch.py`, que
+já sobrescreve o valor do YAML sem alterar o pacote do professor. O launch
+mostra no início qual modo está ativo:
+
+```text
+Modo da prova: demo (T1-T5, 21 pontos, evento dinamico desligado)
+```
+
+Saída esperada:
+
+```text
+[AVALIADOR] Tarefa T5 validada ... total=5/5
+[AVALIADOR] Objetivo visual: DONE em HOME (ALL_TASKS_COMPLETED)
+[AVALIADOR] Prova 04 finalizada: COMPLETED_INITIAL_MISSION - 20.xx/21.0
+```
+
+Para voltar à versão de 30 pontos, omita o `mode` ou use `mode:=full`:
+
+```bash
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=true mode:=full
+```
+
+> O vídeo do professor também usa `challenge.require_plan_submission: false`
+> (sequência automática do avaliador). Aqui mantemos `true`, porque é o modo
+> avaliado e o planejador da equipe envia o plano; isso não altera o teto de
+> 21 pontos.
+
+### 3.3 Execução em partes
 
 Caso o professor já tenha aberto o mundo/avaliador:
 
@@ -191,7 +270,7 @@ ros2 run warehouse_robotica task_planner --ros-args \
 ros2 run rqt_console rqt_console
 ```
 
-### 3.3 Build somente dos pacotes deste repositório
+### 3.4 Build somente dos pacotes deste repositório
 
 Se o workspace tiver outros pacotes e você quiser compilar apenas estes:
 
@@ -437,8 +516,14 @@ python3 -m py_compile src/warehouse_robotica/warehouse_robotica/*.py
 # Parâmetros YAML
 python3 -c "import yaml; yaml.safe_load(open('src/warehouse_robotica/config/nav2_params.yaml'))"
 
-# Pacote original intacto
+# Pacote original intacto (baseline do upstream v0.4.9)
 ./scripts/verify_challenge_unmodified.sh
+
+# Comparação ao vivo com o repositório do professor
+./scripts/verify_challenge_unmodified.sh --upstream
+
+# Atualizar o baseline após uma nova versão do professor
+./scripts/update_upstream_baseline.sh
 ```
 
 ### Árvore de TF
@@ -493,13 +578,12 @@ Resultado: **29,60/30**, 7/7 tarefas, 71,03 s, sem tentativa de navegar para
 
 ## 8. Pontuação e vídeo
 
-> **Execução validada; falta apenas o link do vídeo.**
-
 | Item | Valor |
 |---|---|
 | Data da execução | 01/12/2026 |
 | Pontuação final (`/challenge04/get_score`) | **29,60 / 30** (no instante do término) |
-| Link do vídeo | _a preencher após a gravação_ |
+| Vídeo — execução completa (T1–T7, 30 pontos) | [`videos/warehouse_30.mp4`](videos/warehouse_30.mp4) — 101 s |
+| Vídeo — demonstração (T1–T5, 21 pontos) | [`videos/warehouse_21.mp4`](videos/warehouse_21.mp4) — 61 s |
 | Tempo de execução | 71,03 s |
 | Tarefas concluídas | 7/7 (T1–T7) |
 | Plano inicial / dinâmico | válidos (ratios ≈0,98 / ≈0,99) |

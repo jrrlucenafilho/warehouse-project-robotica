@@ -1,10 +1,13 @@
 # Principais problemas encontrados no repositório do desafio
 
-Os itens abaixo foram identificados durante a análise do pacote
-`warehouse_task_challenge` (commit `866d0e0`). **Nenhuma correção foi aplicada
-dentro de `src/warehouse_task_challenge`**, porque a avaliação precisa rodar o
-código original. Os relatórios completos, com reprodução e sugestão de patch,
-ficam em `prs/` (ignorado pelo Git).
+Os itens abaixo foram identificados durante a análise da versão anterior do
+pacote `warehouse_task_challenge` (v0.2.0, commit `866d0e0`). A versão atual do
+professor é a **v0.4.9** (commit `d9b3a7b`), que reescreveu o avaliador, o
+`marker_spawner` e o launch; parte destes problemas pode já ter sido corrigida
+no upstream. **Nenhuma correção foi aplicada dentro de
+`src/warehouse_task_challenge`**, porque a avaliação precisa rodar o código do
+professor. Os relatórios completos, com reprodução e sugestão de patch, ficam
+em `prs/` (ignorado pelo Git).
 
 ## Bugs que afetam diretamente a pontuação
 
