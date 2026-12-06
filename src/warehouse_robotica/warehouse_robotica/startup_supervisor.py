@@ -23,6 +23,7 @@ import rclpy
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from lifecycle_msgs.msg import State, Transition
 from lifecycle_msgs.srv import ChangeState, GetState
+from nav_msgs.msg import Odometry
 from rclpy.node import Node
 
 
@@ -114,7 +115,37 @@ def _ensure_active(node, name):
     return False
 
 
+def _robot_moved(node, tolerance=0.15, timeout_sec=3.0):
+    """True when odometry shows the robot has already left its spawn pose.
+
+    AMCL starts with ``set_initial_pose: true``, so the planner can start the
+    mission before this node runs.  Re-publishing HOME after the robot has
+    driven off resets AMCL to a wrong pose (about 1 m behind), which is the
+    false "impact" seen a few seconds into many runs and can send the pose
+    recovery into the wrong (identical) shelf row.
+    """
+    latest = {}
+
+    def on_odom(msg):
+        latest["xy"] = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+
+    sub = node.create_subscription(Odometry, "/odom", on_odom, 10)
+    deadline = time.monotonic() + timeout_sec
+    while "xy" not in latest and time.monotonic() < deadline:
+        rclpy.spin_once(node, timeout_sec=0.1)
+    node.destroy_subscription(sub)
+    if "xy" not in latest:
+        return False  # no odometry: keep the original behaviour
+    return math.hypot(*latest["xy"]) > tolerance
+
+
 def _publish_initial_pose(node, x, y, yaw):
+    if _robot_moved(node):
+        node.get_logger().info(
+            "[STARTUP] Robo ja saiu de HOME (missao em andamento); "
+            "pose inicial nao republicada para nao deslocar o AMCL."
+        )
+        return
     publisher = node.create_publisher(
         PoseWithCovarianceStamped, "/initialpose", 10
     )
