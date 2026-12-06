@@ -45,11 +45,33 @@ warehouse-project-robotica/
 ```
 
 O pacote `warehouse_task_challenge` fica em `src/` para que o repositório seja
-um workspace ROS 2 padrão. Atualizado para v0.4.9, e seu `challenge.yaml`
-foi ajustado para a missão completa da equipe. O manifesto de checksums em
-[`docs/checksums_original.sha256`](docs/checksums_original.sha256) e um script
-de verificação em [`scripts/verify_challenge_unmodified.sh`](scripts/verify_challenge_unmodified.sh)
-ainda se referem à versão antiga `866d0e0`; não validam a atualização v0.4.9.
+um workspace ROS 2 padrão. Está atualizado para a versão do professor
+**v0.4.9**, do repositório
+[`davihdsantos/warehouse_task_challenge`](https://github.com/davihdsantos/warehouse_task_challenge)
+(commit `d9b3a7b`). O único arquivo adaptado é `config/challenge.yaml`, que o
+próprio professor manda editar: nome do robô, envio de plano e evento dinâmico.
+
+O baseline [`docs/checksums_original.sha256`](docs/checksums_original.sha256)
+é gerado a partir do upstream e o script
+[`scripts/verify_challenge_unmodified.sh`](scripts/verify_challenge_unmodified.sh)
+compara o pacote com ele. Para atualizar o baseline depois de uma nova versão
+do professor, use
+[`scripts/update_upstream_baseline.sh`](scripts/update_upstream_baseline.sh):
+
+```bash
+# Confere o pacote contra o baseline do upstream (offline)
+./scripts/verify_challenge_unmodified.sh
+
+# Clona o repositório do professor e compara ao vivo
+./scripts/verify_challenge_unmodified.sh --upstream
+
+# Refaz o baseline a partir do upstream (após atualização do professor)
+./scripts/update_upstream_baseline.sh
+```
+
+O script falha se qualquer arquivo do upstream for alterado, e no modo
+`--upstream` também verifica o `challenge.yaml`: as chaves precisam ser as
+mesmas do professor e só os três valores da equipe podem diferir.
 
 ---
 
@@ -437,8 +459,14 @@ python3 -m py_compile src/warehouse_robotica/warehouse_robotica/*.py
 # Parâmetros YAML
 python3 -c "import yaml; yaml.safe_load(open('src/warehouse_robotica/config/nav2_params.yaml'))"
 
-# Pacote original intacto
+# Pacote original intacto (baseline do upstream v0.4.9)
 ./scripts/verify_challenge_unmodified.sh
+
+# Comparação ao vivo com o repositório do professor
+./scripts/verify_challenge_unmodified.sh --upstream
+
+# Atualizar o baseline após uma nova versão do professor
+./scripts/update_upstream_baseline.sh
 ```
 
 ### Árvore de TF

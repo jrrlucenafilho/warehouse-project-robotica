@@ -60,4 +60,4 @@ no repositório original, um por correção, com reprodução e teste.
 | Árvore de comportamentos para planejamento de tarefa | ✅ `task_planner.py` + `py_trees` |
 | Executar com incertezas (ruído/ movimento) | ✅ AMCL + odometria por encoder + ruído no LiDAR |
 | Funcionalidades adicionais | ✅ robô diferencial próprio, LiDAR 2D, IMU e câmera (visual/opcional) |
-| Não alterar o repositório original | ✅ checksums em `docs/checksums_original.sha256` |
+| Não alterar o repositório original | ✅ baseline do upstream v0.4.9 (`d9b3a7b`) em `docs/checksums_original.sha256`; `./scripts/verify_challenge_unmodified.sh --upstream` compara ao vivo |
