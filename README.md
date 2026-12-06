@@ -448,6 +448,18 @@ map
             └── right_wheel
 ```
 
+Para gerar a **imagem** da árvore (o mesmo diagrama do
+`ros2 run tf2_tools view_frames`, usado nas atividades de robótica):
+
+```bash
+./scripts/tf_tree_image.sh            # gera tf_tree_frames.png e .pdf
+./scripts/tf_tree_image.sh --open     # gera e abre a imagem
+./scripts/tf_tree_image.sh --wait=8   # escuta o /tf por mais tempo
+```
+
+Os arquivos `tf_tree_frames.png` e `tf_tree_frames.pdf` ficam na raiz do
+workspace (ignorados pelo Git).
+
 Validação de integração (01/12/2026, Gazebo + Nav2 + avaliador):
 
 ```bash
