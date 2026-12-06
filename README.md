@@ -239,6 +239,12 @@ dynamic_event:
 > avaliador). Aqui mantemos `true`, porque é o modo avaliado e o planejador da
 > equipe envia o plano. A diferença não altera o teto de 21 pontos.
 
+> Se rodar com uma cópia do `challenge.yaml` fora de `config/` (argumento
+> `challenge_config_file`), copie também `dynamic_obstacles.json` e
+> `dynamic_obstacles.sdf` para a mesma pasta: o gerenciador de obstáculos
+> resolve esses arquivos ao lado do YAML e encerra se não os encontrar (os
+> carrinhos ficam parados).
+
 ### 3.3 Execução em partes
 
 Caso o professor já tenha aberto o mundo/avaliador:
