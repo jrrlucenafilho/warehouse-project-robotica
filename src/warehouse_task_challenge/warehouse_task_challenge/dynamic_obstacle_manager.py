@@ -20,8 +20,10 @@ class DynamicObstacleManager(Node):
         super().__init__('challenge04_dynamic_obstacle_manager')
         self.declare_parameter('obstacles_file', '')
         self.declare_parameter('service_name', '/gazebo/set_entity_state')
+        self.declare_parameter('color_logs', True)
         self.data = self._load_json(str(self.get_parameter('obstacles_file').value))
         self.service_name = str(self.get_parameter('service_name').value)
+        self.color_logs = bool(self.get_parameter('color_logs').value)
         self.entities = self.data['entities']
         self.update_rate = max(2.0, min(20.0, float(self.data.get('update_rate_hz', 10.0))))
         self.client = self.create_client(SetEntityState, self.service_name)
@@ -34,9 +36,21 @@ class DynamicObstacleManager(Node):
         self.events_sub = self.create_subscription(String, '/challenge04/events', self.event_cb, 50)
         self.status_pub = self.create_publisher(String, '/challenge04/dynamic_obstacles/state', 10)
         self.timer = self.create_timer(1.0 / self.update_rate, self.tick)
-        self.get_logger().info(
+        self.log_info(
             'Gerenciador de obstaculos dinamicos pronto: %d modelos, servico=%s, %.1f Hz' %
             (len(self.entities), self.service_name, self.update_rate))
+
+    def _tagged_message(self, message):
+        # Each severity has a fixed rclpy call site (INFO and WARN are never
+        # dispatched through the same source line).
+        prefix = '\033[93m[OBSTACULOS]\033[0m ' if self.color_logs else '[OBSTACULOS] '
+        return prefix + str(message)
+
+    def log_info(self, message):
+        self.get_logger().info(self._tagged_message(message))
+
+    def log_warning(self, message):
+        self.get_logger().warning(self._tagged_message(message))
 
     @staticmethod
     def _load_json(path):
@@ -54,12 +68,12 @@ class DynamicObstacleManager(Node):
             self.motion_start = time.monotonic()
             self.active = True
             self.logged_active = False
-            self.get_logger().info('Obstaculos dinamicos ativados com o inicio da prova.')
+            self.log_info('Obstaculos dinamicos ativados com o inicio da prova.')
         elif event == 'RESET':
             self.active = False
             self.motion_start = None
             self.reset_pending = {entity['name'] for entity in self.entities}
-            self.get_logger().info('Reset recebido: retornando obstaculos as poses iniciais.')
+            self.log_info('Reset recebido: retornando obstaculos as poses iniciais.')
 
     @staticmethod
     def _triangle_position(start, end, speed, elapsed):
@@ -85,7 +99,7 @@ class DynamicObstacleManager(Node):
             return
         if not self.client.service_is_ready():
             if not self.logged_unavailable:
-                self.get_logger().warning(
+                self.log_warning(
                     'Aguardando %s. Confirme que libgazebo_ros_state.so esta ativo no mundo.' % self.service_name)
                 self.logged_unavailable = True
             return
@@ -114,17 +128,17 @@ class DynamicObstacleManager(Node):
         try:
             response = future.result()
             if not response.success:
-                self.get_logger().warning('Gazebo recusou SetEntityState para %s.' % name)
+                self.log_warning('Gazebo recusou SetEntityState para %s.' % name)
             else:
                 self.logged_unavailable = False
                 self.reset_pending.discard(name)
         except Exception as exc:
-            self.get_logger().warning('Falha ao mover %s: %s' % (name, exc))
+            self.log_warning('Falha ao mover %s: %s' % (name, exc))
 
     def tick(self):
         if not self.client.service_is_ready():
             if not self.logged_unavailable:
-                self.get_logger().warning('Esperando o servico Gazebo %s.' % self.service_name)
+                self.log_warning('Esperando o servico Gazebo %s.' % self.service_name)
                 self.logged_unavailable = True
             return
         if self.reset_pending:
@@ -149,7 +163,7 @@ class DynamicObstacleManager(Node):
         msg.data = json.dumps(telemetry, ensure_ascii=False)
         self.status_pub.publish(msg)
         if not self.logged_active:
-            self.get_logger().info('Rotas dos obstaculos iniciadas; veja /challenge04/dynamic_obstacles/state.')
+            self.log_info('Rotas dos obstaculos iniciadas; veja /challenge04/dynamic_obstacles/state.')
             self.logged_active = True
 
 

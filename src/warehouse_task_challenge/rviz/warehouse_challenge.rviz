@@ -3,16 +3,7 @@ Panels:
     Name: Displays
 Visualization Manager:
   Class: ""
-  Displays:
-    - Class: rviz_default_plugins/MarkerArray
-      Enabled: true
-      Name: Prova 04 - Estacoes e tarefas
-      Marker Topic:
-        Depth: 10
-        Durability Policy: Volatile
-        Reliability Policy: Reliable
-        Value: /challenge04/visual_markers
-      Queue Size: 100
+  Displays: []
   Global Options:
     Background Color: 48; 48; 48
     Fixed Frame: world

@@ -24,7 +24,7 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration, PythonExpression
+from launch.substitutions import LaunchConfiguration
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.actions import Node
 
@@ -44,24 +44,13 @@ def generate_launch_description():
     pkg_share = get_package_share_directory("warehouse_robotica")
 
     robot_name = LaunchConfiguration("robot_name")
-    # Do not reuse the name "use_sim_time": arena.launch.py injects
-    # use_sim_time:=False into the AWS Gazebo include, and launch
-    # configurations are global.  A separate name keeps Nav2/robot/planner
-    # on simulation time.
+    # Keep the simulation clock explicit for the robot, Nav2 and planner.
     sim_time = LaunchConfiguration("sim_time")
     # Separate name: the arena include sets start_rviz:=False globally, so
     # reusing that name would silently disable our RViz.
     show_rviz = LaunchConfiguration("show_rviz")
-    # The AWS warehouse launch evaluates `headless` with PythonExpression
-    # (`not <value>`), so it needs a Python literal (True/False).  Normalise the
-    # user input here so both `headless:=true` and `headless:=True` work.
-    headless = PythonExpression(
-        [
-            "'",
-            LaunchConfiguration("headless"),
-            "'.strip().lower() in ('true', '1', 'yes')",
-        ]
-    )
+    # Challenge v0.4.9 parses boolean launch overrides itself.
+    headless = LaunchConfiguration("headless")
 
     arena = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -69,6 +58,7 @@ def generate_launch_description():
         ),
         condition=IfCondition(LaunchConfiguration("launch_arena")),
         launch_arguments={
+            "config_file": LaunchConfiguration("challenge_config_file"),
             "robot_name": robot_name,
             "headless": headless,
             "start_rviz": "False",
@@ -161,6 +151,11 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("robot_name", default_value="student_robot"),
+            DeclareLaunchArgument(
+                "challenge_config_file",
+                default_value=os.path.join(challenge_share, "config", "challenge.yaml"),
+                description="Configuracao da arena; caminhos JSON relativos ao YAML",
+            ),
             DeclareLaunchArgument("launch_arena", default_value="true"),
             DeclareLaunchArgument("headless", default_value="False"),
             DeclareLaunchArgument("show_rviz", default_value="True"),
@@ -176,9 +171,10 @@ def generate_launch_description():
                 "nav2_params_file",
                 default_value=os.path.join(pkg_share, "config", "nav2_params.yaml"),
             ),
-            DeclareLaunchArgument("arrival_tolerance", default_value="0.65"),
-            DeclareLaunchArgument("max_time_sec", default_value="600.0"),
-            DeclareLaunchArgument("dynamic_event_delay_sec", default_value="45.0"),
+            # Empty overrides preserve the values selected in challenge.yaml.
+            DeclareLaunchArgument("arrival_tolerance", default_value=""),
+            DeclareLaunchArgument("max_time_sec", default_value=""),
+            DeclareLaunchArgument("dynamic_event_delay_sec", default_value=""),
             # Gazebo, RViz and rqt_console start together.
             rviz,
             rqt_console,
