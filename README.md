@@ -125,8 +125,8 @@ source install/setup.bash
 
 ### 3.1 Versão completa — 30 pontos (T1–T7)
 
-É a versão avaliada do projeto, com o pacote do professor **v0.4.9** (commit
-`d9b3a7b`) e o `challenge.yaml` do repositório:
+É o modo padrão (`mode:=full`): a versão avaliada do projeto, com o pacote do
+professor **v0.4.9** (commit `d9b3a7b`) e o `challenge.yaml` do repositório:
 
 - `challenge.require_plan_submission: true` — a equipe envia o plano e espera `PLAN_ACCEPTED`;
 - `dynamic_event.enabled: true` — em 45 s o evento bloqueia `PACK_A` e adiciona T6/T7;
@@ -201,6 +201,7 @@ com obstáculos ativos e `mapping_mode: false`.
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
 | `nav2_params_file` | `config/nav2_params.yaml` | parâmetros do Nav2 |
 | `challenge_config_file` | `config/challenge.yaml` | configuração do desafio |
+| `mode` | `full` | `full` = T1–T7/30 pontos; `demo` = T1–T5/21 pontos |
 | `arrival_tolerance` | `0.65` | tolerância do avaliador |
 | `max_time_sec` | `600.0` | tempo máximo do projeto |
 | `dynamic_event_delay_sec` | `45.0` | atraso do evento dinâmico |
@@ -213,45 +214,22 @@ iniciais, sem o evento dinâmico. O avaliador encerra sozinho depois de T5 com
 replanejamento dinâmico e de rota dinâmica). Os três carrinhos continuam se
 movendo: `dynamic_obstacles` é independente do evento.
 
-**Opção A — editar o `challenge.yaml` do repositório (mais simples)**
-
-Em `src/warehouse_task_challenge/config/challenge.yaml`, troque:
-
-```yaml
-dynamic_event:
-  enabled: false
-```
-
-E rode:
+Não é preciso editar `challenge.yaml`: basta passar `mode:=demo` no launch.
 
 ```bash
 ./scripts/cleanup.sh
-./scripts/run.sh headless:=false show_rviz:=true auto_start:=true
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=true mode:=demo
 ```
 
-**Opção B — sem alterar o repositório (cópia de configuração)**
+O `mode:=demo` repassa `enable_dynamic_event:=false` ao `arena.launch.py`, que
+já sobrescreve o valor do YAML sem alterar o pacote do professor. O launch
+mostra no início qual modo está ativo:
 
-Copie a pasta `config/` inteira (o `dynamic_obstacles.json` é lido ao lado do
-`challenge.yaml`), desligue o evento e passe o arquivo no launch:
-
-```bash
-mkdir -p /tmp/challenge_demo
-cp src/warehouse_task_challenge/config/{challenge.yaml,mission.json,stations.json,dynamic_obstacles.json,dynamic_obstacles.sdf} /tmp/challenge_demo/
-
-python3 - <<'PY'
-import yaml
-path = "/tmp/challenge_demo/challenge.yaml"
-cfg = yaml.safe_load(open(path))
-cfg["dynamic_event"]["enabled"] = False
-yaml.safe_dump(cfg, open(path, "w"), sort_keys=False, allow_unicode=True)
-PY
-
-./scripts/cleanup.sh
-./scripts/run.sh headless:=false show_rviz:=true auto_start:=true \
-  challenge_config_file:=/tmp/challenge_demo/challenge.yaml
+```text
+Modo da prova: demo (T1-T5, 21 pontos, evento dinamico desligado)
 ```
 
-Saída esperada (as duas opções):
+Saída esperada:
 
 ```text
 [AVALIADOR] Tarefa T5 validada ... total=5/5
@@ -259,9 +237,11 @@ Saída esperada (as duas opções):
 [AVALIADOR] Prova 04 finalizada: COMPLETED_INITIAL_MISSION - 20.xx/21.0
 ```
 
-Para voltar à versão de 30 pontos: na Opção A, restaure
-`dynamic_event.enabled: true`; na Opção B, basta rodar o comando da
-**seção 3.1** (sem `challenge_config_file`).
+Para voltar à versão de 30 pontos, omita o `mode` ou use `mode:=full`:
+
+```bash
+./scripts/run.sh headless:=false show_rviz:=true auto_start:=true mode:=full
+```
 
 > O vídeo do professor também usa `challenge.require_plan_submission: false`
 > (sequência automática do avaliador). Aqui mantemos `true`, porque é o modo

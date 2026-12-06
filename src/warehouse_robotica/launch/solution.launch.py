@@ -6,6 +6,13 @@ Examples
     ros2 launch warehouse_robotica solution.launch.py headless:=true
     ros2 launch warehouse_robotica solution.launch.py launch_arena:=false
     ros2 launch warehouse_robotica solution.launch.py dynamic_event_delay_sec:=30.0
+    ros2 launch warehouse_robotica solution.launch.py mode:=demo
+
+``mode:=full`` (default) runs the graded mission (T1-T7, 30 points) using the
+values in ``challenge.yaml``.  ``mode:=demo`` keeps the same file but disables
+the dynamic event (T1-T5, 21 points), which is the short version of the
+teacher's video.  The challenge package is never modified: the mode is
+forwarded to ``arena.launch.py`` through its ``enable_dynamic_event`` argument.
 
 When ``launch_arena:=true`` (default) the original ``arena.launch.py`` from
 ``warehouse_task_challenge`` is included unchanged.  Use ``launch_arena:=false``
@@ -20,6 +27,8 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
+    LogInfo,
+    OpaqueFunction,
     TimerAction,
 )
 from launch.conditions import IfCondition
@@ -39,6 +48,42 @@ def _default_map():
     return os.path.join(maps_dir, "005", "map.yaml")
 
 
+def _arena_include(context, *args, **kwargs):
+    """Build the arena include, mapping ``mode`` to the challenge event toggle."""
+    mode = context.perform_substitution(LaunchConfiguration("mode")).strip().lower()
+    if mode not in ("full", "demo"):
+        raise RuntimeError(
+            "mode invalido: %r (use 'full' para T1-T7/30 pontos ou 'demo' "
+            "para T1-T5/21 pontos)" % mode
+        )
+
+    challenge_share = get_package_share_directory("warehouse_task_challenge")
+    label = (
+        "T1-T7, 30 pontos"
+        if mode == "full"
+        else "T1-T5, 21 pontos, evento dinamico desligado"
+    )
+
+    arena = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(challenge_share, "launch", "arena.launch.py")
+        ),
+        condition=IfCondition(LaunchConfiguration("launch_arena")),
+        launch_arguments={
+            "config_file": LaunchConfiguration("challenge_config_file"),
+            "robot_name": LaunchConfiguration("robot_name"),
+            "headless": LaunchConfiguration("headless"),
+            "start_rviz": "False",
+            "arrival_tolerance": LaunchConfiguration("arrival_tolerance"),
+            "max_time_sec": LaunchConfiguration("max_time_sec"),
+            "dynamic_event_delay_sec": LaunchConfiguration("dynamic_event_delay_sec"),
+            # Empty keeps dynamic_event.enabled from challenge.yaml.
+            "enable_dynamic_event": "" if mode == "full" else "false",
+        }.items(),
+    )
+    return [LogInfo(msg="Modo da prova: %s (%s)" % (mode, label)), arena]
+
+
 def generate_launch_description():
     challenge_share = get_package_share_directory("warehouse_task_challenge")
     pkg_share = get_package_share_directory("warehouse_robotica")
@@ -49,24 +94,8 @@ def generate_launch_description():
     # Separate name: the arena include sets start_rviz:=False globally, so
     # reusing that name would silently disable our RViz.
     show_rviz = LaunchConfiguration("show_rviz")
-    # Challenge v0.4.9 parses boolean launch overrides itself.
-    headless = LaunchConfiguration("headless")
 
-    arena = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(challenge_share, "launch", "arena.launch.py")
-        ),
-        condition=IfCondition(LaunchConfiguration("launch_arena")),
-        launch_arguments={
-            "config_file": LaunchConfiguration("challenge_config_file"),
-            "robot_name": robot_name,
-            "headless": headless,
-            "start_rviz": "False",
-            "arrival_tolerance": LaunchConfiguration("arrival_tolerance"),
-            "max_time_sec": LaunchConfiguration("max_time_sec"),
-            "dynamic_event_delay_sec": LaunchConfiguration("dynamic_event_delay_sec"),
-        }.items(),
-    )
+    arena = OpaqueFunction(function=_arena_include)
 
     robot = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -151,6 +180,14 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("robot_name", default_value="student_robot"),
+            DeclareLaunchArgument(
+                "mode",
+                default_value="full",
+                description=(
+                    "full = prova completa (T1-T7, 30 pontos); "
+                    "demo = T1-T5, 21 pontos (evento dinamico desligado)"
+                ),
+            ),
             DeclareLaunchArgument(
                 "challenge_config_file",
                 default_value=os.path.join(challenge_share, "config", "challenge.yaml"),
