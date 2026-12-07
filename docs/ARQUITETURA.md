@@ -10,7 +10,7 @@ Documento de apoio para a apresentação e para a manutenção do código.
 │  • mundo original + obstáculos móveis (pacote do desafio)                │
 │  • robô diferencial (pacote warehouse_robotica)                          │
 └───────────────┬──────────────────────────────────────────────────────────┘
-                │ /scan, /odom, /camera/..., /imu, /clock, /gazebo/model_states
+                │ /scan, /odom, /camera/..., /imu, /clock
                 ▼
 ┌───────────────────────────────┐        ┌─────────────────────────────────┐
 │ Nav2                          │        │ Avaliador original              │
@@ -131,8 +131,10 @@ mas o custo temporal disso é pequeno (≈ 0,07 ponto por 15 s).
 
 ### Pose usada no planejamento
 
-O planejamento usa `/gazebo/model_states` (pose verdadeira) **apenas** para
-calcular a rota, porque é exatamente o que o avaliador usa. A navegação usa
+O planejamento calcula a rota a partir da pose estimada pelo AMCL
+(`/amcl_pose`); a solução não lê nenhuma pose do Gazebo. O avaliador mede a
+eficiência a partir da pose real, então o ratio previsto no log pode diferir
+um pouco do ratio do avaliador quando o AMCL tem erro. A navegação também usa
 AMCL/Nav2, com ruído e incerteza normais da pilha.
 
 ## 6. Replanejamento dinâmico
