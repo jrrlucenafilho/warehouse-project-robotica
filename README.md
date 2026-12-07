@@ -24,7 +24,7 @@ O repositório contém:
 ```text
 warehouse-project-robotica/
 ├── src/
-│   ├── warehouse_task_challenge/        # pacote ORIGINAL do professor (intacto)
+│   ├── warehouse_task_challenge/        # pacote ORIGINAL do upstream (v0.4.9)
 │   │   ├── config/                      # missão, estações, obstáculos
 │   │   ├── launch/arena.launch.py       # mundo + avaliador + marcadores
 │   │   ├── warehouse_task_challenge/    # avaliador, spawner, obstáculos
@@ -45,33 +45,11 @@ warehouse-project-robotica/
 ```
 
 O pacote `warehouse_task_challenge` fica em `src/` para que o repositório seja
-um workspace ROS 2 padrão. Está atualizado para a versão do professor
+um workspace ROS 2 padrão. Está atualizado para a versão do upstream
 **v0.4.9**, do repositório
 [`davihdsantos/warehouse_task_challenge`](https://github.com/davihdsantos/warehouse_task_challenge)
 (commit `d9b3a7b`). O único arquivo adaptado é `config/challenge.yaml`, que o
-próprio professor manda editar: nome do robô, envio de plano e evento dinâmico.
-
-O baseline [`docs/checksums_original.sha256`](docs/checksums_original.sha256)
-é gerado a partir do upstream e o script
-[`scripts/verify_challenge_unmodified.sh`](scripts/verify_challenge_unmodified.sh)
-compara o pacote com ele. Para atualizar o baseline depois de uma nova versão
-do professor, use
-[`scripts/update_upstream_baseline.sh`](scripts/update_upstream_baseline.sh):
-
-```bash
-# Confere o pacote contra o baseline do upstream (offline)
-./scripts/verify_challenge_unmodified.sh
-
-# Clona o repositório do professor e compara ao vivo
-./scripts/verify_challenge_unmodified.sh --upstream
-
-# Refaz o baseline a partir do upstream (após atualização do professor)
-./scripts/update_upstream_baseline.sh
-```
-
-O script falha se qualquer arquivo do upstream for alterado, e no modo
-`--upstream` também verifica o `challenge.yaml`: as chaves precisam ser as
-mesmas do professor e só os três valores da equipe podem diferir.
+próprio upstream instrui a editar: nome do robô, envio de plano e evento dinâmico.
 
 ---
 
@@ -126,13 +104,13 @@ source install/setup.bash
 ### 3.1 Versão completa — 30 pontos (T1–T7)
 
 É o modo padrão (`mode:=full`): a versão avaliada do projeto, com o pacote do
-professor **v0.4.9** (commit `d9b3a7b`) e o `challenge.yaml` do repositório:
+upstream **v0.4.9** (commit `d9b3a7b`) e o `challenge.yaml` do repositório:
 
 - `challenge.require_plan_submission: true` — a equipe envia o plano e espera `PLAN_ACCEPTED`;
 - `dynamic_event.enabled: true` — em 45 s o evento bloqueia `PACK_A` e adiciona T6/T7;
 - `dynamic_obstacles.enabled: true` e `simulation.mapping_mode: false` — três obstáculos móveis no corredor.
 
-Para a versão curta do vídeo do professor (T1–T5, 21 pontos), veja a
+Para a versão curta do vídeo de referência do upstream (T1–T5, 21 pontos), veja a
 **seção 3.2 — Versão demonstração**.
 
 As estações e as atribuições das tarefas são predefinidas
@@ -220,7 +198,7 @@ com obstáculos ativos e `mapping_mode: false`.
 
 ### 3.2 Versão demonstração — 21 pontos (T1–T5)
 
-O vídeo do professor mostra a versão curta da prova: apenas as cinco tarefas
+O vídeo de referência do upstream mostra a versão curta da prova: apenas as cinco tarefas
 iniciais, sem o evento dinâmico. O avaliador encerra sozinho depois de T5 com
 `COMPLETED_INITIAL_MISSION` e o teto cai de 30 para 21 (sem os pontos de
 replanejamento dinâmico e de rota dinâmica). Os três carrinhos continuam se
@@ -234,7 +212,7 @@ Não é preciso editar `challenge.yaml`: basta passar `mode:=demo` no launch.
 ```
 
 O `mode:=demo` repassa `enable_dynamic_event:=false` ao `arena.launch.py`, que
-já sobrescreve o valor do YAML sem alterar o pacote do professor. O launch
+já sobrescreve o valor do YAML sem alterar o pacote do upstream. O launch
 mostra no início qual modo está ativo:
 
 ```text
@@ -255,14 +233,14 @@ Para voltar à versão de 30 pontos, omita o `mode` ou use `mode:=full`:
 ./scripts/run.sh headless:=false show_rviz:=true auto_start:=true mode:=full
 ```
 
-> O vídeo do professor também usa `challenge.require_plan_submission: false`
+> O vídeo de referência do upstream também usa `challenge.require_plan_submission: false`
 > (sequência automática do avaliador). Aqui mantemos `true`, porque é o modo
 > avaliado e o planejador da equipe envia o plano; isso não altera o teto de
 > 21 pontos.
 
 ### 3.3 Execução em partes
 
-Caso o professor já tenha aberto o mundo/avaliador:
+Caso o mundo/avaliador do upstream já esteja aberto:
 
 ```bash
 # Terminal 1 — mundo + avaliador (pacote original)
@@ -577,15 +555,6 @@ python3 -m py_compile src/warehouse_robotica/warehouse_robotica/*.py
 
 # Parâmetros YAML
 python3 -c "import yaml; yaml.safe_load(open('src/warehouse_robotica/config/nav2_params.yaml'))"
-
-# Pacote original intacto (baseline do upstream v0.4.9)
-./scripts/verify_challenge_unmodified.sh
-
-# Comparação ao vivo com o repositório do professor
-./scripts/verify_challenge_unmodified.sh --upstream
-
-# Atualizar o baseline após uma nova versão do professor
-./scripts/update_upstream_baseline.sh
 ```
 
 ### Árvore de TF
@@ -706,14 +675,11 @@ Destaques:
 
 ## 11. Integrantes e contribuições
 
-> **Preencher com os nomes reais.**
-
 | Integrante | Contribuições |
 |---|---|
-| `Nome 1` | URDF/robô diferencial, plugins Gazebo, sensores |
-| `Nome 2` | Nav2/AMCL/costmaps, mapa e ajuste de parâmetros |
-| `Nome 3` | planejamento (vizinho mais próximo + Held-Karp), árvore de comportamentos, replanejamento |
-| `Nome 4` (opcional) | testes, documentação, vídeo e apresentação |
+| José Ricardo Rodrigues | URDF/robô diferencial, plugins Gazebo, sensores, Nav2/AMCL/costmaps, mapa e ajuste de parâmetros, planejamento (vizinho mais próximo + Held-Karp), árvore de comportamentos, replanejamento e recuperação de pose |
+| Bertrand Dantas Bezerra | obstacle-avoidance PR |
+| Pedro Diogo Guilherme | argumento de formato de chassi |
 
 ---
 
