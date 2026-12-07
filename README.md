@@ -495,7 +495,7 @@ O avaliador original é usado **sem modificações**. Os pontos de integração 
 | `/challenge04/start` | início do cronômetro |
 | `/challenge04/get_mission` | missão fresca no replanejamento |
 | `/challenge04/get_score` | log da pontuação final |
-| `/gazebo/model_states` | pose real usada no cálculo da rota |
+| `/amcl_pose` (AMCL) | pose estimada usada no cálculo da rota |
 | `navigate_to_pose` (Nav2) | navegação física até a estação |
 
 Diagnóstico:
