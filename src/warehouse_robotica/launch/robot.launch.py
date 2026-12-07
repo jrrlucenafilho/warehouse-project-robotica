@@ -1,18 +1,21 @@
 """Spawn the differential-drive warehouse robot in an already running Gazebo."""
 
-import os
-
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.substitutions import Command, LaunchConfiguration
+from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
     pkg_share = get_package_share_directory("warehouse_robotica")
-    xacro_file = os.path.join(pkg_share, "urdf", "warehouse_robot.urdf.xacro")
+    xacro_file = PathJoinSubstitution([
+        pkg_share, "urdf", PythonExpression([
+            "'warehouse_box_robot.urdf.xacro' if '", LaunchConfiguration("robot_model"),
+            "' == 'box' else 'warehouse_robot.urdf.xacro'",
+        ]),
+    ])
 
     robot_name = LaunchConfiguration("robot_name")
     x = LaunchConfiguration("x")
@@ -27,6 +30,10 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "robot_model", default_value="circular", choices=["circular", "box"],
+                description="Geometria do robo e perfil Nav2 correspondente",
+            ),
             DeclareLaunchArgument("robot_name", default_value="student_robot"),
             DeclareLaunchArgument("x", default_value="0.0"),
             DeclareLaunchArgument("y", default_value="0.0"),
