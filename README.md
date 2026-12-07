@@ -677,9 +677,9 @@ Destaques:
 
 | Integrante | Contribuições |
 |---|---|
-| José Ricardo Rodrigues | URDF do robô diferencial e plugins Gazebo; Nav2/AMCL/costmaps e mapa 005; planejamento (vizinho mais próximo + Held-Karp), árvore de comportamentos e replanejamento dinâmico; validação LiDAR/mapa e recuperação de pose; testes do planejador |
-| Bertrand Dantas Bezerra | obstacle-avoidance PR (rastreamento de obstáculos móveis pelo LiDAR e desvio); logs de execução e configuração Fast DDS; correção do `startup_supervisor` |
-| Pedro Diogo Guilherme | argumento de formato de chassi (circular/box) e modelo retangular; adaptação ao challenge v0.4.9 e integração do `solution.launch.py`; documentação de execução |
+| José Ricardo Rodrigues | URDF do robô diferencial e plugins Gazebo; Nav2/AMCL/costmaps e mapa 005; planejamento (vizinho mais próximo + Held-Karp), árvore de comportamentos e replanejamento dinâmico |
+| Bertrand Dantas Bezerra | obstacle-avoidance PR (rastreamento de obstáculos móveis pelo LiDAR e desvio); validação LiDAR/mapa e recuperação de pose; logs de execução e configuração Fast DDS; correção do `startup_supervisor` |
+| Pedro Diogo Guilherme | argumento de formato de chassi (circular/box) e modelo retangular; adaptação ao challenge v0.4.9 e integração do `solution.launch.py`; testes do planejador; documentação de execução |
 
 ---
 
