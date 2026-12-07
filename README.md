@@ -164,6 +164,16 @@ cd /home/jrrlu/Downloads/warehouse_task_challenge   # ou o caminho do seu clone
 Use `headless:=false show_rviz:=true` para abrir Gazebo e RViz; o
 `rqt_console` abre por padrão (`show_rqt_console:=true`).
 
+Cada execução do `run.sh` grava seus logs em `log/runs/<data-hora>/` (e
+`log/runs/latest` aponta para a mais recente):
+
+- `terminal.log` — tudo o que apareceu no terminal, sem códigos de cor;
+- `ros/` — o `launch.log` e um arquivo por nó (planejador, AMCL, Nav2, avaliador);
+- `run_info.txt` — data, commit, argumentos e código de saída.
+
+Encerre com **um** Ctrl+C e espere os nós terminarem, para que as últimas
+mensagens sejam gravadas. Use `RUN_LOGS=0 ./scripts/run.sh ...` para não salvar.
+
 O planejador chama `/challenge04/start` automaticamente assim que a missão e a
 pose do robô estiverem disponíveis. Para iniciar manualmente:
 
@@ -201,6 +211,7 @@ com obstáculos ativos e `mapping_mode: false`.
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
 | `robot_model` | `circular` | `circular` ou `box`; seleciona geometria e perfil Nav2 |
 | `nav2_params_file` | conforme `robot_model` | substitui explicitamente o perfil Nav2 selecionado |
+| `amcl_log_level` | `info` | nível de log só do AMCL (`debug` registra cada atualização do filtro) |
 | `challenge_config_file` | `config/challenge.yaml` | configuração do desafio |
 | `mode` | `full` | `full` = T1–T7/30 pontos; `demo` = T1–T5/21 pontos |
 | `arrival_tolerance` | `0.65` | tolerância do avaliador |
@@ -352,15 +363,46 @@ source install/setup.bash
   navegação continua baseada apenas em LiDAR, odometria e mapa.
 - **Segurança:** nenhuma navegação é enviada para estação bloqueada depois do
   evento dinâmico; o goal do Nav2 é cancelado imediatamente.
-- **Desvio ativo de obstáculos dinâmicos (LiDAR):** o histórico do menor
-  alcance frontal é comparado com a própria velocidade do robô (derivada da
-  odometria). Quando algo externo se aproxima mais rápido do que o robô
-  poderia, o goal do Nav2 é cancelado por 1,8 s e o robô **contorna** o
-  obstáculo: compara o espaço livre à esquerda e à direita e faz um arco para o
-  lado mais aberto, voltando ao goal em seguida. Só recua se os dois lados
-  estiverem bloqueados. O costmap local foi ampliado para 6 × 6 m (alcance
-  4,0 m) para o DWB também começar a desviar mais cedo. Nenhum estado do mundo
-  no Gazebo é usado.
+- **Fuga de obstáculos móveis (LiDAR, em qualquer fase da missão):**
+  `obstacle_avoidance.py` detecta objetos em movimento por *violação de espaço
+  livre*: cada raio marca como livres as células que atravessou, e um ponto só
+  é considerado móvel se cair numa célula vista livre há menos de 3 s que não
+  vinha sendo atingida de forma constante. Estantes e paredes nunca aparecem
+  em espaço que um raio acabou de cruzar, qualquer que seja a pose do robô; a
+  frente de um carrinho avançando, sim. Tudo é feito no referencial da
+  odometria, então um erro do AMCL não cria obstáculos falsos. Os pontos
+  móveis são agrupados e rastreados, com velocidade estimada por mínimos
+  quadrados no último segundo. Se a trajetória prevista de um objeto passa a
+  menos da distância de segurança do robô, o `ObstacleEvasionGuard` cancela o
+  Nav2 e simula manobras de "girar e andar" (de frente ou de ré), escolhendo a
+  mais barata que mantém a folga, só em direções que o LiDAR mostra livres.
+  O robô se afasta, espera o objeto passar e retoma a missão. O costmap local
+  foi ampliado para 6 × 6 m (alcance 4,0 m) para o DWB também começar a
+  desviar mais cedo. Nenhum estado do mundo no Gazebo é usado.
+- **Vigia da localização (`map → odom`):** o AMCL publica `map → odom` a
+  cada scan, com o horário do scan + 1 s. Em algumas runs o horário mais novo
+  que chegava ao Nav2 parou de avançar (o AMCL às vezes seguia funcionando), e
+  o Nav2 dirigiu alguns segundos sobre a correção congelada, sem erro, até
+  bater. O planejador mede a idade da correção como o Nav2 a vê: horário do
+  último scan menos o da `map → odom` mais nova (descontado o 1 s). Acima de
+  0,8 s o `AmclWatchdogGuard` cancela o Nav2 e para o robô; se a correção
+  voltar, a missão segue. Acima de 1,5 s o vigia reinicia a localização pelo
+  `lifecycle_manager_localization` (PAUSE + RESUME; se não bastar, RESET +
+  STARTUP), re-semeia o AMCL com a última correção + odometria e retoma.
+  As mensagens têm o prefixo `[AMCL] Vigia` e dizem se as correções pararam
+  de chegar ou chegaram com horário antigo.
+- **DDS e vigia do Nav2:** com o Fast DDS (padrão do Humble), sob carga no
+  WSL um nó do Nav2 às vezes para de receber a `map → odom` do AMCL de vez:
+  o `controller_server` ("Transform data too old") ou o `planner_server`, que
+  passa a planejar a partir de uma pose velha ("Resulting plan has 0 poses").
+  O `run.sh` usa o Cyclone DDS se estiver instalado
+  (`sudo apt install ros-humble-rmw-cyclonedds-cpp`); senão, Fast DDS só com
+  UDP (`scripts/fastdds_udp_only.xml`). O `run_info.txt` registra qual foi
+  usado. Como rede de segurança, o planejador compara os tópicos
+  `/received_global_plan` e `/transformed_global_plan` do controller: se há
+  mais de 3 s ele recebe planos mas não consegue segui-los, para o robô e
+  reinicia a navegação (`lifecycle_manager_navigation`: RESET + STARTUP),
+  depois retoma a missão. Mensagens com o prefixo `[NAV2] Vigia`.
 - **Falha física:** um empurrão muito violento ainda pode tombar o robô. Nesse
   caso nenhuma pose valida (o LiDAR aponta para o chão/teto); após 3 ciclos o
   robô para em vez de navegar errado.
@@ -372,15 +414,17 @@ RetryMission
 └── Sequence WarehouseMission
     ├── WaitForSystem              # missão + pose + serviços
     ├── StartChallenge             # /challenge04/start
-    ├── PoseRecoveryGuard          # pausa a missão durante recuperação de pose
-    │   └── Selector PlanOrReplan
-    │       ├── Sequence InitialMission
-    │       │   ├── SubmitInitialPlan  # vizinho mais próximo + submit_plan
-    │       │   ├── ExecuteTasks
-    │       │   └── WaitForDynamic     # aguarda o evento das 45 s, se preciso
-    │       └── Sequence DynamicReplan
-    │           ├── SubmitDynamicPlan  # get_mission + submit + replan_ack
-    │           └── ExecuteTasks
+    ├── ObstacleEvasionGuard       # sai da rota de objetos móveis (LiDAR)
+    │   └── AmclWatchdogGuard      # para o robô enquanto o AMCL é reiniciado
+    │       └── PoseRecoveryGuard  # pausa a missão durante recuperação de pose
+    │           └── Selector PlanOrReplan
+    │               ├── Sequence InitialMission
+    │               │   ├── SubmitInitialPlan  # vizinho mais próximo + submit_plan
+    │               │   ├── ExecuteTasks
+    │               │   └── WaitForDynamic     # aguarda o evento das 45 s, se preciso
+    │               └── Sequence DynamicReplan
+    │                   ├── SubmitDynamicPlan  # get_mission + submit + replan_ack
+    │                   └── ExecuteTasks
     └── LogFinalScore
 ```
 

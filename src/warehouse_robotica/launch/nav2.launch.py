@@ -45,6 +45,9 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("use_sim_time", default_value="true"),
             DeclareLaunchArgument("autostart", default_value="true"),
+            # Passed to every Nav2 node as --log-level; a "<logger>:=<level>"
+            # value raises only that logger (e.g. "amcl:=debug").
+            DeclareLaunchArgument("log_level", default_value="info"),
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(
                     os.path.join(nav2_share, "launch", "bringup_launch.py")
@@ -54,6 +57,7 @@ def generate_launch_description():
                     "params_file": LaunchConfiguration("params_file"),
                     "use_sim_time": LaunchConfiguration("use_sim_time"),
                     "autostart": LaunchConfiguration("autostart"),
+                    "log_level": LaunchConfiguration("log_level"),
                     "slam": "False",
                     "use_composition": "False",
                     "use_respawn": "False",

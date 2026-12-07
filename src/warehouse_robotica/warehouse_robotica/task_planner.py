@@ -29,8 +29,10 @@ import py_trees
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
+from lifecycle_msgs.msg import State as LifecycleState
+from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import NavigateToPose
-from nav2_msgs.srv import ClearEntireCostmap
+from nav2_msgs.srv import ClearEntireCostmap, ManageLifecycleNodes
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -38,12 +40,27 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import String
 from std_srvs.srv import Empty, Trigger
+from tf2_msgs.msg import TFMessage
 
 try:  # fast Euclidean distance transform; optional at runtime
     from scipy.ndimage import distance_transform_edt
 except ImportError:  # pragma: no cover - fallback below
     distance_transform_edt = None
 
+from warehouse_robotica.obstacle_avoidance import (
+    FreeSpaceMap,
+    ObstacleTracker,
+    closest_approach,
+    free_segment_ends,
+    obstacle_radius,
+    plan_escape,
+    scan_points,
+    sector_clearance,
+    segment_clusters,
+    transform_points,
+    wrap_angle,
+)
+from warehouse_robotica.localization_watchdog import AmclFreezeDetector, compose
 from warehouse_robotica.planner import (
     choose_order,
     route_ratio,
@@ -317,13 +334,10 @@ class MissionContext:
         self.dynamic_plan_accepted = False
         self.replan_acknowledged = False
         self.plan: List[str] = []
-        self.scan_history = deque()
         self.odom_speed = 0.0
+        self.odom_vel = (0.0, 0.0)
         self.odom_yaw_rate = 0.0
         self.odom_speed_ref = None
-        self.no_pause_until = 0.0
-        self.last_approach = (0.0, 0.0, 0.0, 0.0)
-        self.last_dodge = (0.0, 0.0, 0.0)
         self.last_course_correct = 0.0
         self.last_relocalize = 0.0
         self.broad_initial_pose_sent = False
@@ -356,6 +370,15 @@ class MissionContext:
         self._scan_metrics_cache_key = None
         self._scan_metrics_cache_time = 0.0
         self.last_scan = None
+        # AMCL watchdog: the detector is fed from /tf and /scan; while
+        # amcl_recovering is True the mission is paused (AmclWatchdogGuard).
+        self.amcl_watchdog = AmclFreezeDetector(
+            float(node.get_parameter("amcl_transform_tolerance_sec").value)
+        )
+        self.amcl_recovering = False
+        self.amcl_pose_stamp = None
+        # Nav2 watchdog: True while the navigation stack is being restarted.
+        self.nav_restarting = False
         self.amcl_cov_xy = None
         self.amcl_cov_yaw = None
         self.last_amcl_xy = None
@@ -444,13 +467,41 @@ class MissionContext:
         self.planning_strategy = str(
             node.get_parameter("planning_strategy").value
         )
-        self.lidar_stop_enabled = bool(node.get_parameter("lidar_stop_enabled").value)
-        self.approach_detect_range = float(
-            node.get_parameter("approach_detect_range_m").value
+        self.evasion_enabled = bool(
+            node.get_parameter("obstacle_avoidance_enabled").value
         )
-        self.dodge_time = float(node.get_parameter("dodge_time_sec").value)
-        self.dodge_speed = float(node.get_parameter("dodge_speed").value)
-        self.dodge_turn_rate = float(node.get_parameter("dodge_turn_rate").value)
+        self.obstacle_detect_range = float(
+            node.get_parameter("obstacle_detect_range_m").value
+        )
+        self.obstacle_cluster_gap = float(
+            node.get_parameter("obstacle_cluster_gap_m").value
+        )
+        self.obstacle_min_radius = float(
+            node.get_parameter("obstacle_min_radius_m").value
+        )
+        self.robot_radius = float(node.get_parameter("robot_radius_m").value)
+        self.obstacle_margin = float(
+            node.get_parameter("obstacle_safety_margin_m").value
+        )
+        self.threat_horizon = float(
+            node.get_parameter("obstacle_threat_horizon_sec").value
+        )
+        self.moving_threat_horizon = float(
+            node.get_parameter("obstacle_moving_threat_horizon_sec").value
+        )
+        self.nav_goal_xy = None
+        self.evasion_linear_speed = float(
+            node.get_parameter("evasion_linear_speed").value
+        )
+        self.evasion_angular_speed = float(
+            node.get_parameter("evasion_angular_speed").value
+        )
+        self.evasion_max_wait = float(node.get_parameter("evasion_max_wait_sec").value)
+        self.free_space = FreeSpaceMap()
+        self.obstacle_tracker = ObstacleTracker(
+            min_speed=float(node.get_parameter("obstacle_min_speed").value),
+            max_speed=float(node.get_parameter("obstacle_max_speed").value),
+        )
         self.relocalize_cooldown = float(node.get_parameter("relocalize_cooldown_sec").value)
         self.stuck_timeout = float(node.get_parameter("stuck_timeout_sec").value)
         self.backup_time = float(node.get_parameter("backup_time_sec").value)
@@ -530,91 +581,151 @@ class MissionContext:
                     best = value
         return best
 
-    def obstacle_approaching(self) -> bool:
-        """True when something external is closing on the robot quickly.
+    # ------------------------------------------------------------------
+    # Moving obstacles (LiDAR only)
+    # ------------------------------------------------------------------
+    def update_obstacle_tracker(self, msg) -> None:
+        """Feed the tracker with the scan points that entered free space.
 
-        Comparing the minimum LiDAR range over a short window separates a
-        moving cart (range shrinking faster than the robot could produce)
-        from a shelf the robot is simply driving towards.  Stopping early
-        keeps the robot out of the cart's path instead of being pushed and
-        possibly tipped over.
+        Everything happens in the odometry frame, which is continuous: the
+        free-space test and the velocity estimate do not depend on the AMCL
+        pose, so a localisation error cannot turn a shelf into a "moving"
+        object.
         """
-        if not self.lidar_stop_enabled or len(self.scan_history) < 4:
-            return False
-        if time.monotonic() < self.no_pause_until:
-            return False
-        # Rotating in place sweeps the scan past shelves, which looks like a
-        # very fast "approach" even though nothing is moving.  Only trust the
-        # detector while the robot is driving roughly straight.
-        if abs(self.odom_yaw_rate) > 0.4:
-            return False
-        now, current = self.scan_history[-1]
-        # Below ~0.45 m the reading is a static shelf the robot is already
-        # against; noise there must not be read as an approaching object.
-        if (
-            not math.isfinite(current)
-            or current < 0.45
-            or current > self.approach_detect_range
-        ):
-            return False
-        reference = None
-        reference_time = None
-        for stamp, value in self.scan_history:
-            if now - stamp <= 0.7:
-                reference = value
-                reference_time = stamp
-                break
-        if reference is None or not math.isfinite(reference):
-            return False
-        span = max(0.15, now - reference_time)
-        closing_speed = (current - reference) / span
-        own_speed = max(0.0, self.odom_speed)
-        self.last_approach = (current, closing_speed, own_speed, self.odom_yaw_rate)
-        if reference - current < 0.20:
-            return False
-        return closing_speed < -(own_speed + 0.35)
+        if not self.evasion_enabled or self.odom_xy is None:
+            return
+        # Scan and odometry are not time-synchronised; while turning the
+        # points smear by several centimetres per scan and would fake motion.
+        if abs(self.odom_yaw_rate) > 0.6:
+            return
+        range_min = max(float(msg.range_min), 0.15)
+        ox, oy, oyaw = self.odom_xy[0], self.odom_xy[1], self.odom_yaw
+        hits = transform_points(
+            scan_points(
+                msg.ranges,
+                msg.angle_min,
+                msg.angle_increment,
+                range_min,
+                self.obstacle_detect_range,
+            ),
+            ox,
+            oy,
+            oyaw,
+        )
+        free_ends = transform_points(
+            free_segment_ends(
+                msg.ranges,
+                msg.angle_min,
+                msg.angle_increment,
+                range_min,
+                self.obstacle_detect_range,
+            ),
+            ox,
+            oy,
+            oyaw,
+        )
+        now = time.monotonic()
+        dynamic = self.free_space.update(now, (ox, oy), hits, free_ends)
+        clusters = [
+            c
+            for c in segment_clusters(hits[dynamic], self.obstacle_cluster_gap, 3)
+            if c.extent <= 1.6  # longer segments are walls, not carts
+        ]
+        self.obstacle_tracker.update(now, clusters)
 
-    def dodge_command(self):
-        """Velocity command that steers *around* the nearest obstacle.
+    def dynamic_threat(self):
+        """Most urgent moving object predicted to pass too close, or None.
 
-        The LiDAR is the only source of truth.  The robot compares the free
-        space on its left and right and arcs forward through the wider gap,
-        then hands control back to Nav2.  It only reverses when both sides are
-        blocked, which keeps the behaviour as a real detour instead of a stop.
+        Standing still, the object is extrapolated over a long horizon (will
+        it run into where I am?).  While driving, the prediction uses the
+        relative motion over a short horizon (am I about to meet it?), so the
+        robot does not stop for a cart whose lane it would simply cross.
+        Objects that are already moving away are ignored.
         """
+        if not self.evasion_enabled or self.odom_xy is None:
+            return None
+        now = time.monotonic()
+        robot_moving = math.hypot(*self.odom_vel) > 0.10
+        # Close to the goal the robot is about to stop there: judge the
+        # situation as if it were already standing still.
+        near_goal = (
+            self.nav_goal_xy is not None
+            and self.robot_xy is not None
+            and math.hypot(
+                self.nav_goal_xy[0] - self.robot_xy[0],
+                self.nav_goal_xy[1] - self.robot_xy[1],
+            )
+            < 1.5
+        )
+        best = None
+        for track in self.obstacle_tracker.moving(now):
+            rel_x = track.x - self.odom_xy[0]
+            rel_y = track.y - self.odom_xy[1]
+            safe = (
+                obstacle_radius(track.extent, self.obstacle_min_radius)
+                + self.robot_radius
+                + self.obstacle_margin
+            )
+            predictions = []
+            if robot_moving:
+                predictions.append(
+                    closest_approach(
+                        rel_x,
+                        rel_y,
+                        track.vx - self.odom_vel[0],
+                        track.vy - self.odom_vel[1],
+                        self.moving_threat_horizon,
+                    )
+                )
+            if not robot_moving or near_goal:
+                predictions.append(
+                    closest_approach(rel_x, rel_y, track.vx, track.vy, self.threat_horizon)
+                )
+            for t_hit, d_hit in predictions:
+                if t_hit > 0.0 and d_hit < safe:
+                    if best is None or t_hit < best[1]:
+                        best = (track, t_hit, d_hit, safe)
+        return best
+
+    def goal_in_odom(self):
+        """Current navigation goal expressed in the odometry frame."""
+        if self.nav_goal_xy is None or self.robot_xy is None or self.odom_xy is None:
+            return None
+        dx = self.nav_goal_xy[0] - self.robot_xy[0]
+        dy = self.nav_goal_xy[1] - self.robot_xy[1]
+        c, s = math.cos(self.robot_yaw), math.sin(self.robot_yaw)
+        fx, fy = c * dx + s * dy, -s * dx + c * dy  # goal in the robot frame
+        c, s = math.cos(self.odom_yaw), math.sin(self.odom_yaw)
+        return (
+            self.odom_xy[0] + c * fx - s * fy,
+            self.odom_xy[1] + s * fx + c * fy,
+        )
+
+    def clearance(self, rel_angle: float) -> float:
+        """Free LiDAR range in a direction relative to the robot heading."""
         msg = self.last_scan
         if msg is None or not msg.ranges:
-            return None
-        size = len(msg.ranges)
-        increment = msg.angle_increment
-        if increment <= 0.0:
-            return None
+            return 0.0
+        return sector_clearance(
+            msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min, rel_angle
+        )
 
-        def sector_min(center_deg, half_deg=25.0):
-            center = int((math.radians(center_deg) - msg.angle_min) / increment)
-            half = int(math.radians(half_deg) / increment)
-            low = max(0, center - half)
-            high = min(size, center + half + 1)
-            best = float("inf")
-            for value in msg.ranges[low:high]:
-                if math.isfinite(value) and value >= msg.range_min:
-                    if value < best:
-                        best = value
-            return best
-
-        forward = sector_min(0.0)
-        left = sector_min(75.0)
-        right = sector_min(-75.0)
-        self.last_dodge = (forward, left, right)
-        if left >= right and left >= 0.50:
-            return (self.dodge_speed, self.dodge_turn_rate)
-        if right >= 0.50:
-            return (self.dodge_speed, -self.dodge_turn_rate)
-        if forward >= 0.50:
-            # Both sides tight but ahead is free: keep going straight.
-            return (self.dodge_speed, 0.0)
-        # Boxed in: back away from the obstacle.
-        return (-self.dodge_speed, 0.0)
+    def plan_evasion(self, track, safe_distance: float):
+        return plan_escape(
+            self.odom_xy[0],
+            self.odom_xy[1],
+            self.odom_yaw,
+            track.x,
+            track.y,
+            track.vx,
+            track.vy,
+            safe_distance,
+            self.clearance,
+            robot_radius=self.robot_radius,
+            linear_speed=self.evasion_linear_speed,
+            angular_speed=self.evasion_angular_speed,
+            goal=self.goal_in_odom(),
+        )
 
     def request_relocalization(self) -> bool:
         now = time.monotonic()
@@ -1387,11 +1498,38 @@ class TaskPlannerNode(Node):
         self.declare_parameter("planning_strategy", "nearest")
         self.declare_parameter("nav2_action", "navigate_to_pose")
         self.declare_parameter("station_yaws", "{}")
-        self.declare_parameter("lidar_stop_enabled", True)
-        self.declare_parameter("approach_detect_range_m", 2.0)
-        self.declare_parameter("dodge_time_sec", 1.8)
-        self.declare_parameter("dodge_speed", 0.25)
-        self.declare_parameter("dodge_turn_rate", 0.7)
+        # Moving-obstacle avoidance (LiDAR tracking + escape manoeuvre).
+        self.declare_parameter("obstacle_avoidance_enabled", True)
+        self.declare_parameter("obstacle_detect_range_m", 5.0)
+        self.declare_parameter("obstacle_cluster_gap_m", 0.30)
+        self.declare_parameter("obstacle_min_speed", 0.15)
+        self.declare_parameter("obstacle_max_speed", 1.5)
+        self.declare_parameter("obstacle_min_radius_m", 0.35)
+        self.declare_parameter("robot_radius_m", 0.30)
+        self.declare_parameter("obstacle_safety_margin_m", 0.15)
+        self.declare_parameter("obstacle_threat_horizon_sec", 5.0)
+        self.declare_parameter("obstacle_moving_threat_horizon_sec", 3.0)
+        self.declare_parameter("evasion_linear_speed", 0.35)
+        self.declare_parameter("evasion_angular_speed", 1.2)
+        self.declare_parameter("evasion_max_wait_sec", 12.0)
+        # AMCL watchdog (restart AMCL when it silently stops publishing map->odom).
+        self.declare_parameter("amcl_watchdog_enabled", True)
+        # Age of the newest map->odom stamp relative to the laser: stop the
+        # robot above pause_sec, restart AMCL above restart_sec.  Must match
+        # AMCL's transform_tolerance (nav2_params.yaml).
+        self.declare_parameter("amcl_watchdog_pause_sec", 0.8)
+        self.declare_parameter("amcl_watchdog_restart_sec", 1.5)
+        self.declare_parameter("amcl_transform_tolerance_sec", 1.0)
+        self.declare_parameter("amcl_watchdog_cooldown_sec", 10.0)
+        self.declare_parameter(
+            "amcl_lifecycle_manager", "lifecycle_manager_localization"
+        )
+        # Nav2 watchdog: the controller keeps receiving global plans but can
+        # no longer follow them (a Nav2 node lost map->odom).
+        self.declare_parameter("nav_watchdog_enabled", True)
+        self.declare_parameter("nav_watchdog_timeout_sec", 3.0)
+        self.declare_parameter("nav_watchdog_cooldown_sec", 20.0)
+        self.declare_parameter("nav_lifecycle_manager", "lifecycle_manager_navigation")
         self.declare_parameter("relocalize_cooldown_sec", 8.0)
         self.declare_parameter("stuck_timeout_sec", 8.0)
         self.declare_parameter("backup_time_sec", 2.0)
@@ -1470,6 +1608,72 @@ class TaskPlannerNode(Node):
             ClearEntireCostmap, "/global_costmap/clear_entirely_global_costmap"
         )
         self.reinit_client = self.create_client(Empty, "/reinitialize_global_localization")
+
+        # AMCL watchdog.  AMCL republishes map->odom for every laser scan it
+        # processes (even when the robot stands still), so a silent /tf while
+        # scans keep arriving means AMCL froze.
+        self.amcl_watchdog_enabled = bool(
+            self.get_parameter("amcl_watchdog_enabled").value
+        )
+        self.amcl_watchdog_cooldown = float(
+            self.get_parameter("amcl_watchdog_cooldown_sec").value
+        )
+        self.amcl_watchdog_pause = float(
+            self.get_parameter("amcl_watchdog_pause_sec").value
+        )
+        self.amcl_watchdog_restart = float(
+            self.get_parameter("amcl_watchdog_restart_sec").value
+        )
+        manager = str(self.get_parameter("amcl_lifecycle_manager").value).strip("/")
+        self.manage_localization_client = self.create_client(
+            ManageLifecycleNodes, "/%s/manage_nodes" % manager
+        )
+        self.amcl_state_client = self.create_client(GetState, "/amcl/get_state")
+        self.create_subscription(TFMessage, "/tf", self._tf_cb, 100)
+        self._wd_state = "IDLE"
+        self._wd_commands = []
+        self._wd_attempt = 0
+        self._wd_future = None
+        self._wd_state_future = None
+        self._wd_state_asked_at = 0.0
+        self._wd_started = 0.0
+        self._wd_phase_started = 0.0
+        self._wd_cooldown_until = 0.0
+        self._wd_map_to_odom = None
+        self._wd_reseed = None
+        self._wd_tf_count_at_reseed = 0
+        self._wd_stale_ticks = 0
+        self._wd_fresh_ticks = 0
+        self._wd_sim_now = 0.0
+        self.create_timer(0.25, self._amcl_watchdog_step)
+
+        # Nav2 watchdog.  The controller republishes the plan it receives
+        # (received_global_plan, ~1 Hz) and the part it managed to bring into
+        # the local frame (transformed_global_plan, every control cycle).
+        # Plans arriving without transformed ones means the controller cannot
+        # follow them: "Transform data too old" (controller lost map->odom) or
+        # "Resulting plan has 0 poses" (planner_server lost it and plans from
+        # an old pose).  A restart recreates the TF listeners of Nav2.
+        self.nav_watchdog_enabled = bool(self.get_parameter("nav_watchdog_enabled").value)
+        self.nav_watchdog_timeout = float(self.get_parameter("nav_watchdog_timeout_sec").value)
+        self.nav_watchdog_cooldown = float(self.get_parameter("nav_watchdog_cooldown_sec").value)
+        nav_manager = str(self.get_parameter("nav_lifecycle_manager").value).strip("/")
+        self.manage_navigation_client = self.create_client(
+            ManageLifecycleNodes, "/%s/manage_nodes" % nav_manager
+        )
+        self.create_subscription(Path, "/received_global_plan", self._received_plan_cb, 1)
+        self.create_subscription(
+            Path, "/transformed_global_plan", self._transformed_plan_cb, 1
+        )
+        self._nav_bad_since = None
+        self._nav_last_transformed = 0.0
+        self._nav_plan_start = None
+        self._nav_state = "IDLE"
+        self._nav_commands = []
+        self._nav_future = None
+        self._nav_started = 0.0
+        self._nav_phase_started = 0.0
+        self._nav_cooldown_until = 0.0
 
         self.get_logger().info(
             "Planejador iniciado (robot_name=%s, auto_start=%s)"
@@ -1598,6 +1802,12 @@ class TaskPlannerNode(Node):
                 measured = travelled / dt
                 # Low-pass filter: odometry is noisy at 50 Hz.
                 self.ctx.odom_speed = 0.7 * self.ctx.odom_speed + 0.3 * measured
+                self.ctx.odom_vel = (
+                    0.7 * self.ctx.odom_vel[0]
+                    + 0.3 * (self.ctx.odom_xy[0] - previous[0]) / dt,
+                    0.7 * self.ctx.odom_vel[1]
+                    + 0.3 * (self.ctx.odom_xy[1] - previous[1]) / dt,
+                )
                 turn = _angle_difference(self.ctx.odom_yaw, previous_yaw) / dt
                 self.ctx.odom_yaw_rate = (
                     0.7 * self.ctx.odom_yaw_rate + 0.3 * turn
@@ -1614,6 +1824,7 @@ class TaskPlannerNode(Node):
 
     def _amcl_pose_cb(self, msg: PoseWithCovarianceStamped):
         pose = msg.pose.pose
+        self.ctx.amcl_pose_stamp = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
         now = time.monotonic()
         previous = self.ctx.last_amcl_xy
         previous_time = self.ctx.last_amcl_time
@@ -1729,19 +1940,11 @@ class TaskPlannerNode(Node):
     def _scan_cb(self, msg: LaserScan):
         if not msg.ranges or msg.angle_increment <= 0.0:
             return
-        half = int(math.radians(60.0) / msg.angle_increment)
-        center = int((0.0 - msg.angle_min) / msg.angle_increment)
-        lo = max(0, center - half)
-        hi = min(len(msg.ranges), center + half + 1)
-        best = float("inf")
-        for value in msg.ranges[lo:hi]:
-            if math.isfinite(value) and value >= msg.range_min:
-                best = min(best, value)
-        now = time.monotonic()
-        self.ctx.scan_history.append((now, best))
-        while self.ctx.scan_history and now - self.ctx.scan_history[0][0] > 1.2:
-            self.ctx.scan_history.popleft()
         self.ctx.last_scan = msg
+        self.ctx.amcl_watchdog.on_scan(
+            msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
+        )
+        self.ctx.update_obstacle_tracker(msg)
         self._check_scan_map_consistency(msg)
 
     def _check_scan_map_consistency(self, msg: LaserScan) -> None:
@@ -1879,6 +2082,371 @@ class TaskPlannerNode(Node):
                 "[MISSAO] Servico de relocalizacao indisponivel."
             )
         self.clear_costmaps()
+
+    # ------------------------------------------------------------------
+    # AMCL watchdog
+    # ------------------------------------------------------------------
+    def _tf_cb(self, msg: TFMessage):
+        # Called for every /tf message (~100/s): keep it to a string compare.
+        for tf in msg.transforms:
+            if tf.child_frame_id in ("odom", "/odom") and tf.header.frame_id in (
+                "map",
+                "/map",
+            ):
+                t = tf.transform
+                self.ctx.amcl_watchdog.on_map_to_odom(
+                    tf.header.stamp.sec + 1e-9 * tf.header.stamp.nanosec,
+                    (
+                        float(t.translation.x),
+                        float(t.translation.y),
+                        _quaternion_to_yaw(t.rotation),
+                    ),
+                )
+
+    def _amcl_watchdog_step(self):
+        """Keep Nav2 from driving on a stale map->odom correction (4 Hz).
+
+        IDLE -> STALE (robot held still) -> back to IDLE when the correction
+        is fresh again, or -> COMMAND (PAUSE, RESUME) -> VERIFY -> IDLE when
+        it stays stale; a second attempt runs RESET + STARTUP.  After the
+        restart AMCL is re-seeded with "last AMCL correction + odometry".
+        """
+        self._nav_watchdog_step(time.monotonic())
+        if not self.amcl_watchdog_enabled:
+            return
+        ctx = self.ctx
+        wd = ctx.amcl_watchdog
+        now = time.monotonic()
+        # Simulation clock: stops with Gazebo, so a paused world never looks
+        # stale, but keeps going when the laser or AMCL stalls.
+        sim_now = self.get_clock().now().nanoseconds * 1e-9
+        self._wd_sim_now = sim_now
+        self._wd_report_amcl_state(now)
+
+        if self._wd_state == "IDLE":
+            if now < self._wd_cooldown_until or not wd.stale(self.amcl_watchdog_pause, sim_now):
+                self._wd_stale_ticks = 0
+                return
+            # Two checks in a row (0.25 s apart) filter a single late scan.
+            self._wd_stale_ticks += 1
+            if self._wd_stale_ticks >= 2:
+                self._wd_pause(now)
+            return
+
+        # Keep the pose checks quiet while AMCL restarts and re-converges.
+        ctx.suppress_amcl_jump_until = max(ctx.suppress_amcl_jump_until, now + 4.0)
+        ctx.recovery_locked_until = max(ctx.recovery_locked_until, now + 4.0)
+
+        if self._wd_state == "STALE":
+            if not wd.stale(self.amcl_watchdog_pause, sim_now):
+                self.get_logger().info(
+                    "[AMCL] Vigia: correcao map->odom voltou sozinha apos %.1f s; "
+                    "retomando a missao." % (now - self._wd_started)
+                )
+                self._wd_finish(now, cooldown=0.0)
+            elif wd.age(sim_now) > self.amcl_watchdog_restart:
+                self._wd_begin_restart(now)
+            return
+
+        if self._wd_state == "COMMAND":
+            future = self._wd_future
+            if future is not None and not future.done():
+                if now - self._wd_phase_started > 20.0:
+                    self._wd_next_attempt(now, "o gerenciador de ciclo de vida nao respondeu")
+                return
+            reply = future.result() if future is not None else None
+            command = self._wd_commands.pop(0)
+            if reply is None or not reply.success:
+                self._wd_next_attempt(now, "comando %s falhou" % command)
+                return
+            self.get_logger().info("[AMCL] Vigia: %s da localizacao concluido." % command)
+            if self._wd_commands:
+                self._wd_send_command(now)
+                return
+            self._wd_reseed_pose(now)
+            return
+
+        if self._wd_state == "VERIFY":
+            # Fresh for a few checks, and enough transforms that the reported
+            # map->odom reflects the re-seeded pose (not AMCL's HOME reset).
+            fresh = wd.armed and not wd.stale(self.amcl_watchdog_pause, sim_now)
+            self._wd_fresh_ticks = self._wd_fresh_ticks + 1 if fresh else 0
+            if self._wd_fresh_ticks >= 2 and wd.tf_count >= self._wd_tf_count_at_reseed + 5:
+                self._wd_success(now)
+            elif now - self._wd_phase_started > 6.0:
+                self._wd_next_attempt(now, "map->odom continua velha apos o reinicio")
+
+    def _wd_pause(self, now):
+        """Stop the robot: Nav2 is (or is about to be) on a stale correction."""
+        ctx = self.ctx
+        wd = ctx.amcl_watchdog
+        self._wd_state = "STALE"
+        self._wd_started = now
+        self._wd_attempt = 0
+        ctx.amcl_recovering = True
+        if wd.stale_arrivals > 0:
+            how = (
+                "%d correcoes chegaram com stamp antigo (ultima=%.2f)"
+                % (wd.stale_arrivals, wd.last_tf_stamp or 0.0)
+            )
+        else:
+            how = "nenhuma correcao nova chegou"
+        sim_now = self._wd_sim_now
+        self.get_logger().warning(
+            "[AMCL] Vigia: map->odom com %.1f s de atraso (relogio=%.2f, stamp mais "
+            "novo=%.2f, ultimo scan=%.2f [%.1f s atras], /amcl_pose=%.2f; %s; robo a "
+            "%.2f m/s). Robo parado."
+            % (
+                wd.age(sim_now),
+                sim_now,
+                wd.newest_tf_stamp or 0.0,
+                wd.last_scan_stamp or 0.0,
+                wd.scan_age(sim_now),
+                ctx.amcl_pose_stamp or 0.0,
+                how,
+                ctx.odom_speed,
+            )
+        )
+
+    def _wd_begin_restart(self, now):
+        ctx = self.ctx
+        wd = ctx.amcl_watchdog
+        self._wd_map_to_odom = wd.map_to_odom
+        self.get_logger().warning(
+            "[AMCL] Vigia: map->odom continua velha (%.1f s; ultimo scan %.1f s atras); "
+            "reiniciando o AMCL." % (wd.age(self._wd_sim_now), wd.scan_age(self._wd_sim_now))
+        )
+        # Diagnostic: is AMCL's executor still answering services?
+        if self.amcl_state_client.service_is_ready():
+            self._wd_state_future = self.amcl_state_client.call_async(GetState.Request())
+            self._wd_state_asked_at = now
+        else:
+            self.get_logger().warning("[AMCL] Vigia: servico /amcl/get_state indisponivel.")
+        self._wd_start_attempt(now)
+
+    def _wd_report_amcl_state(self, now):
+        future = self._wd_state_future
+        if future is None:
+            return
+        if future.done():
+            reply = future.result()
+            label = "?"
+            if reply is not None:
+                label = {
+                    LifecycleState.PRIMARY_STATE_UNCONFIGURED: "unconfigured",
+                    LifecycleState.PRIMARY_STATE_INACTIVE: "inactive",
+                    LifecycleState.PRIMARY_STATE_ACTIVE: "active",
+                    LifecycleState.PRIMARY_STATE_FINALIZED: "finalized",
+                }.get(reply.current_state.id, reply.current_state.label)
+            self.get_logger().info(
+                "[AMCL] Vigia: estado do AMCL no congelamento = %s "
+                "(respondeu em %.2f s)." % (label, now - self._wd_state_asked_at)
+            )
+            self._wd_state_future = None
+        elif now - self._wd_state_asked_at > 3.0:
+            self.get_logger().warning(
+                "[AMCL] Vigia: AMCL nao respondeu ao get_state em 3 s "
+                "(executor do AMCL possivelmente travado)."
+            )
+            self._wd_state_future = None
+
+    def _wd_start_attempt(self, now):
+        # Pause/resume (soft) first; then a full reset + startup.  Going
+        # through the lifecycle manager keeps its bonds consistent: toggling
+        # AMCL directly would break its bond and make the manager shut the
+        # whole localization stack down.
+        if self._wd_attempt == 0:
+            self._wd_commands = ["PAUSE", "RESUME"]
+        else:
+            self._wd_commands = ["RESET", "STARTUP"]
+        self._wd_send_command(now)
+
+    def _wd_send_command(self, now):
+        self._wd_state = "COMMAND"
+        self._wd_phase_started = now
+        self._wd_future = None
+        if not self.manage_localization_client.service_is_ready():
+            return  # handled as a failed command on the next step
+        request = ManageLifecycleNodes.Request()
+        request.command = getattr(ManageLifecycleNodes.Request, self._wd_commands[0])
+        self._wd_future = self.manage_localization_client.call_async(request)
+
+    def _wd_reseed_pose(self, now):
+        ctx = self.ctx
+        wd = ctx.amcl_watchdog
+        pose = None
+        if self._wd_map_to_odom is not None and ctx.odom_xy is not None:
+            pose = compose(
+                self._wd_map_to_odom, (ctx.odom_xy[0], ctx.odom_xy[1], ctx.odom_yaw)
+            )
+        # After activation AMCL resets itself to the configured HOME pose;
+        # this overrides it with where the robot actually is.
+        wd.reset()
+        self._wd_tf_count_at_reseed = wd.tf_count
+        self._wd_reseed = pose
+        if pose is not None:
+            self._publish_initial_pose(pose[0], pose[1], pose[2], cov_xy=0.10, cov_yaw=0.05)
+            ctx.robot_xy = (pose[0], pose[1])
+            ctx.robot_yaw = pose[2]
+            ctx.last_amcl_xy = ctx.robot_xy
+            ctx.last_amcl_time = now
+            self.get_logger().info(
+                "[AMCL] Vigia: AMCL re-semeado em (%.2f, %.2f, %.2f rad) "
+                "= ultima correcao do AMCL + odometria." % pose
+            )
+        else:
+            self.get_logger().warning(
+                "[AMCL] Vigia: sem correcao anterior/odometria; AMCL fica com a "
+                "pose inicial configurada."
+            )
+        self._wd_state = "VERIFY"
+        self._wd_phase_started = now
+        self._wd_fresh_ticks = 0
+
+    def _wd_next_attempt(self, now, reason):
+        self._wd_attempt += 1
+        if self._wd_attempt < 2:
+            self.get_logger().warning(
+                "[AMCL] Vigia: %s; tentando reinicio completo (RESET + STARTUP)." % reason
+            )
+            self._wd_start_attempt(now)
+            return
+        self.get_logger().error(
+            "[AMCL] Vigia: %s; reinicio do AMCL falhou. Missao retomada; "
+            "nova tentativa em %.0f s." % (reason, self.amcl_watchdog_cooldown)
+        )
+        self._wd_finish(now, cooldown=self.amcl_watchdog_cooldown)
+
+    def _wd_success(self, now):
+        wd = self.ctx.amcl_watchdog
+        drift = ""
+        if self._wd_map_to_odom is not None and wd.map_to_odom is not None:
+            old, new = self._wd_map_to_odom, wd.map_to_odom
+            drift = " (map->odom mudou %.2f m / %.1f graus)" % (
+                math.hypot(new[0] - old[0], new[1] - old[1]),
+                math.degrees(abs(_angle_difference(new[2], old[2]))),
+            )
+        self.get_logger().info(
+            "[AMCL] Vigia: map->odom em dia de novo apos %.1f s%s; "
+            "retomando a missao." % (now - self._wd_started, drift)
+        )
+        self._wd_finish(now, cooldown=0.0)
+
+    def _wd_finish(self, now, cooldown):
+        ctx = self.ctx
+        self._wd_state = "IDLE"
+        self._wd_future = None
+        self._wd_stale_ticks = 0
+        self._wd_cooldown_until = now + cooldown
+        ctx.amcl_recovering = False
+        # Nav2 was cancelled by the guard: make NavigateToStation re-send it.
+        ctx.recovery_resume_pending = True
+        ctx.reset_progress()
+
+    # ------------------------------------------------------------------
+    # Nav2 watchdog
+    # ------------------------------------------------------------------
+    def _received_plan_cb(self, msg: Path):
+        if not msg.poses:
+            return
+        p = msg.poses[0].pose.position
+        self._nav_plan_start = (float(p.x), float(p.y))
+        now = time.monotonic()
+        if self._nav_bad_since is None and now - self._nav_last_transformed > 0.5:
+            self._nav_bad_since = now
+
+    def _transformed_plan_cb(self, msg: Path):
+        self._nav_last_transformed = time.monotonic()
+        self._nav_bad_since = None
+
+    def _nav_watchdog_step(self, now):
+        if not self.nav_watchdog_enabled:
+            return
+        ctx = self.ctx
+        if self._nav_state == "IDLE":
+            if self._nav_bad_since is None or now - self._nav_bad_since < self.nav_watchdog_timeout:
+                return
+            if (
+                now < self._nav_cooldown_until
+                or ctx.amcl_recovering
+                or ctx.nav2.state not in (Nav2Bridge.ACCEPTING, Nav2Bridge.ACTIVE)
+            ):
+                self._nav_bad_since = None
+                return
+            self._nav_begin(now)
+            return
+
+        # COMMAND: RESET then STARTUP of the navigation lifecycle manager.
+        future = self._nav_future
+        if future is not None and not future.done():
+            if now - self._nav_phase_started > 30.0:
+                self._nav_finish(now, "o gerenciador de ciclo de vida do Nav2 nao respondeu")
+            return
+        reply = future.result() if future is not None else None
+        command = self._nav_commands.pop(0)
+        if reply is None or not reply.success:
+            self._nav_finish(now, "comando %s do Nav2 falhou" % command)
+            return
+        self.get_logger().info("[NAV2] Vigia: %s da navegacao concluido." % command)
+        if self._nav_commands:
+            self._nav_send_command(now)
+        else:
+            self._nav_finish(now, None)
+
+    def _nav_begin(self, now):
+        ctx = self.ctx
+        # Where does the plan start compared to where AMCL + odometry put the
+        # robot?  Far away: planner_server lost map->odom; close: controller.
+        where = "?"
+        pose = None
+        if ctx.odom_xy is not None:
+            pose = ctx.amcl_watchdog.pose_in_map((ctx.odom_xy[0], ctx.odom_xy[1], ctx.odom_yaw))
+        if pose is not None and self._nav_plan_start is not None:
+            gap = math.hypot(self._nav_plan_start[0] - pose[0], self._nav_plan_start[1] - pose[1])
+            where = "%.2f m (%s)" % (
+                gap,
+                "planner_server com pose velha" if gap > 1.0 else "controller sem map->odom",
+            )
+        self.get_logger().warning(
+            "[NAV2] Vigia: o controller recebe planos mas nao consegue segui-los ha "
+            "%.1f s (inicio do plano a %s do robo). Parando e reiniciando a navegacao."
+            % (now - self._nav_bad_since, where)
+        )
+        self._nav_state = "COMMAND"
+        self._nav_started = now
+        self._nav_commands = ["RESET", "STARTUP"]
+        ctx.nav_restarting = True
+        ctx.nav2.cancel()
+        ctx.stop_velocity()
+        self._nav_send_command(now)
+
+    def _nav_send_command(self, now):
+        self._nav_phase_started = now
+        self._nav_future = None
+        if not self.manage_navigation_client.service_is_ready():
+            return  # handled as a failed command on the next step
+        request = ManageLifecycleNodes.Request()
+        request.command = getattr(ManageLifecycleNodes.Request, self._nav_commands[0])
+        self._nav_future = self.manage_navigation_client.call_async(request)
+
+    def _nav_finish(self, now, error):
+        ctx = self.ctx
+        if error is None:
+            self.get_logger().info(
+                "[NAV2] Vigia: navegacao reiniciada em %.1f s; retomando a missao."
+                % (now - self._nav_started)
+            )
+        else:
+            self.get_logger().error(
+                "[NAV2] Vigia: %s; missao retomada sem reinicio." % error
+            )
+        self._nav_state = "IDLE"
+        self._nav_future = None
+        self._nav_bad_since = None
+        self._nav_cooldown_until = now + self.nav_watchdog_cooldown
+        ctx.nav_restarting = False
+        ctx.recovery_resume_pending = True
+        ctx.reset_progress()
 
     def _publish_initial_pose(self, x, y, yaw, cov_xy=0.25, cov_yaw=0.10):
         msg = PoseWithCovarianceStamped()
@@ -2286,8 +2854,6 @@ class NavigateToStation(RosBehaviour):
         self.nav_done_at = None
         self.retries = 0
         self.next_retry_at = 0.0
-        self.dodge_until = 0.0
-        self.dodge_cooldown_until = 0.0
         self.recovery_started_at = 0.0
         self.recovery_start_odom = None
         self.recovery_spin = False
@@ -2302,8 +2868,6 @@ class NavigateToStation(RosBehaviour):
         self.nav_done_at = None
         self.retries = 0
         self.next_retry_at = 0.0
-        self.dodge_until = 0.0
-        self.dodge_cooldown_until = 0.0
         self.recovery_started_at = 0.0
         self.recovery_start_odom = None
         self.recovery_spin = False
@@ -2331,6 +2895,7 @@ class NavigateToStation(RosBehaviour):
         x, y = float(station["x"]), float(station["y"])
         ctx.send_command({"action": "navigate", "station": self.station})
         ctx.nav2.send(x, y, ctx.station_yaw(self.station))
+        ctx.nav_goal_xy = (x, y)
         self.nav_done_at = None
         self.log("info", "Navegando para %s (%.2f, %.2f).", self.station, x, y)
 
@@ -2379,6 +2944,7 @@ class NavigateToStation(RosBehaviour):
             )
             ctx.nav2.cancel()
             ctx.stop_velocity()
+            ctx.nav_goal_xy = None
             return Status.SUCCESS
 
         if ctx.recovery_resume_pending:
@@ -2404,55 +2970,6 @@ class NavigateToStation(RosBehaviour):
                 self.station,
             )
             self._start_navigation()
-            return Status.RUNNING
-
-        if self.dodge_until > 0.0:
-            if time.monotonic() < self.dodge_until:
-                command = ctx.dodge_command()
-                if command is None:
-                    ctx.stop_velocity()
-                else:
-                    ctx.send_velocity(command[0], command[1])
-                return Status.RUNNING
-            self.dodge_until = 0.0
-            ctx.stop_velocity()
-            ctx.no_pause_until = time.monotonic() + 1.5
-            self.start_time = time.monotonic()
-            self.nav_done_at = None
-            ctx.reset_progress()
-            self.log(
-                "info",
-                "Desvio concluido (frente %.2f m, esq %.2f m, dir %.2f m); "
-                "retomando %s."
-                % (
-                    ctx.last_dodge[0],
-                    ctx.last_dodge[1],
-                    ctx.last_dodge[2],
-                    self.station,
-                ),
-            )
-            self._start_navigation()
-            return Status.RUNNING
-
-        if (
-            time.monotonic() >= self.dodge_cooldown_until
-            and ctx.obstacle_approaching()
-        ):
-            ctx.nav2.cancel()
-            ctx.stop_velocity()
-            self.dodge_until = time.monotonic() + ctx.dodge_time
-            self.dodge_cooldown_until = self.dodge_until + 1.5
-            ctx.reset_progress()
-            self.log(
-                "warning",
-                "Obstaculo em aproximacao (%.2f m, fechamento %.2f m/s): "
-                "desviando ativamente antes de seguir para %s."
-                % (
-                    ctx.last_approach[0],
-                    ctx.last_approach[1],
-                    self.station,
-                ),
-            )
             return Status.RUNNING
 
         # If the robot is pinned against an obstacle, DWB keeps producing
@@ -2575,6 +3092,7 @@ class NavigateToStation(RosBehaviour):
         return Status.RUNNING
 
     def terminate(self, new_status):
+        self.ctx.nav_goal_xy = None
         if new_status != Status.SUCCESS:
             self.ctx.nav2.cancel()
             self.ctx.stop_velocity()
@@ -2797,6 +3315,231 @@ class LogFinalScore(RosBehaviour):
         return Status.RUNNING
 
 
+class ObstacleEvasionGuard(RosBehaviour):
+    """Step out of the way of a moving obstacle, in any phase of the mission.
+
+    It wraps the whole mission flow, like ``PoseRecoveryGuard``, so the robot
+    is protected while navigating, completing a task or waiting for the
+    dynamic event.  When the LiDAR tracker predicts that a moving object will
+    pass closer than the safety distance, the guard cancels Nav2, turns,
+    drives the planned escape, waits until the object has passed and then
+    lets the mission continue (an interrupted navigation goal is re-sent).
+    """
+
+    IDLE, ROTATE, MOVE, WAIT = range(4)
+
+    def __init__(self, ctx: MissionContext, child):
+        super().__init__("ObstacleEvasionGuard", ctx)
+        self.child = child
+        self.state = self.IDLE
+        self.plan = None
+        self.threat_hits = 0
+        self.started_at = 0.0
+        self.phase_started = 0.0
+        self.last_xy = None
+        self.path_length = 0.0
+        self.safe_since = None
+        self.replans = 0
+        self.cooldown_until = 0.0
+
+    def setup(self, **kwargs):
+        self.child.setup(**kwargs)
+
+    def update(self):
+        if self.ctx.evasion_enabled:
+            if self.state == self.IDLE:
+                self._watch()
+            if self.state != self.IDLE:
+                self._step()
+            if self.state != self.IDLE:
+                return Status.RUNNING
+        self.child.tick_once()
+        return self.child.status
+
+    def terminate(self, new_status):
+        if self.state != self.IDLE:
+            self.ctx.stop_velocity()
+            self.state = self.IDLE
+        self.child.terminate(new_status)
+
+    def _watch(self):
+        now = time.monotonic()
+        threat = self.ctx.dynamic_threat()
+        if threat is None:
+            self.threat_hits = 0
+            return
+        # After an evasion Nav2 gets a few seconds to make progress; only an
+        # imminent collision may interrupt it again.
+        _, t_hit, d_hit, safe = threat
+        if now < self.cooldown_until and not (t_hit < 2.0 and d_hit < safe - 0.15):
+            self.threat_hits = 0
+            return
+        # Two consecutive ticks filter out a single noisy velocity estimate.
+        self.threat_hits += 1
+        if self.threat_hits < 2:
+            return
+        self.threat_hits = 0
+        self.ctx.nav2.cancel()
+        self.ctx.stop_velocity()
+        self.started_at = now
+        self.replans = 0
+        self._begin(threat, now)
+
+    def _begin(self, threat, now):
+        ctx = self.ctx
+        track, t_hit, d_hit, safe = threat
+        distance = math.hypot(track.x - ctx.odom_xy[0], track.y - ctx.odom_xy[1])
+        self.plan = ctx.plan_evasion(track, safe)
+        self.safe_since = None
+        self.phase_started = now
+        if self.plan is None:
+            self.state = self.WAIT
+            self.log(
+                "warning",
+                "[OBSTACULO] Objeto movel a %.2f m (%.2f m/s) deve passar a "
+                "%.2f m em %.1f s; nenhuma fuga melhora a folga, parado aguardando."
+                % (distance, track.speed, d_hit, t_hit),
+            )
+            return
+        if self.plan.is_arc:
+            self._start_move(now)
+        else:
+            self.state = self.ROTATE
+        self.log(
+            "warning",
+            "[OBSTACULO] Objeto movel a %.2f m (%.2f m/s) deve passar a %.2f m "
+            "em %.1f s; afastando %.2f m %s%s (folga prevista %.2f m, parado %.2f m)."
+            % (
+                distance,
+                track.speed,
+                d_hit,
+                t_hit,
+                self.plan.distance,
+                "de re" if self.plan.reverse else "de frente",
+                " em arco" if self.plan.is_arc else "",
+                self.plan.predicted_min,
+                self.plan.stay_min,
+            ),
+        )
+
+    def _start_move(self, now):
+        self.state = self.MOVE
+        self.last_xy = self.ctx.odom_xy
+        self.path_length = 0.0
+        self.phase_started = now
+
+    def _step(self):
+        ctx = self.ctx
+        now = time.monotonic()
+        if self.state == self.ROTATE:
+            error = wrap_angle(self.plan.facing - ctx.odom_yaw)
+            if abs(error) < 0.12 or now - self.phase_started > 4.0:
+                ctx.stop_velocity()
+                self._start_move(now)
+                return
+            turn = max(-ctx.evasion_angular_speed, min(ctx.evasion_angular_speed, 2.0 * error))
+            if abs(turn) < 0.3:
+                turn = math.copysign(0.3, turn)
+            ctx.send_velocity(0.0, turn)
+            return
+
+        if self.state == self.MOVE:
+            self.path_length += math.hypot(
+                ctx.odom_xy[0] - self.last_xy[0], ctx.odom_xy[1] - self.last_xy[1]
+            )
+            self.last_xy = ctx.odom_xy
+            ahead = ctx.clearance(math.pi if self.plan.reverse else 0.0)
+            time_limit = self.plan.distance / max(ctx.evasion_linear_speed, 0.05) + 2.0
+            if (
+                self.path_length >= self.plan.distance
+                or ahead < ctx.robot_radius + 0.10
+                or now - self.phase_started > time_limit
+            ):
+                ctx.stop_velocity()
+                self.state = self.WAIT
+                self.phase_started = now
+                self.safe_since = None
+                return
+            speed = -ctx.evasion_linear_speed if self.plan.reverse else ctx.evasion_linear_speed
+            if self.plan.is_arc:
+                ctx.send_velocity(speed, self.plan.turn_rate)
+            else:
+                error = wrap_angle(self.plan.facing - ctx.odom_yaw)
+                ctx.send_velocity(speed, max(-0.6, min(0.6, 1.5 * error)))
+            return
+
+        # WAIT: stand still until the object has passed.
+        ctx.stop_velocity()
+        threat = ctx.dynamic_threat()
+        if threat is None:
+            if self.safe_since is None:
+                self.safe_since = now
+            if now - self.safe_since >= 1.0 and now - self.phase_started >= 1.0:
+                self._finish("caminho livre", now)
+                return
+        else:
+            self.safe_since = None
+            _, t_hit, d_hit, safe = threat
+            # Still on a collision course despite the first manoeuvre (the
+            # object changed direction or the escape was cut short).
+            if (
+                t_hit < 2.0
+                and d_hit < safe - 0.25
+                and self.replans < 2
+                and now - self.phase_started > 0.5
+            ):
+                self.replans += 1
+                self._begin(threat, now)
+                return
+        if now - self.started_at > ctx.evasion_max_wait:
+            self._finish("tempo maximo de espera atingido", now)
+
+    def _finish(self, reason, now):
+        self.ctx.stop_velocity()
+        self.state = self.IDLE
+        self.cooldown_until = now + 3.0
+        # Makes NavigateToStation re-send its goal (Nav2 was cancelled).
+        self.ctx.recovery_resume_pending = True
+        self.log(
+            "info",
+            "[OBSTACULO] %s apos %.1f s de desvio; retomando a missao."
+            % (reason.capitalize(), now - self.started_at),
+        )
+
+
+class AmclWatchdogGuard(RosBehaviour):
+    """Hold the mission still while the node restarts AMCL or Nav2.
+
+    The restart itself runs in ``TaskPlannerNode._amcl_watchdog_step`` (a
+    timer), so it continues even while ``ObstacleEvasionGuard`` (outside this
+    guard) is moving the robot out of a cart's way; evasion only uses the odom
+    frame and keeps working without AMCL.
+    """
+
+    def __init__(self, ctx: MissionContext, child):
+        super().__init__("AmclWatchdogGuard", ctx)
+        self.child = child
+        self.paused = False
+
+    def setup(self, **kwargs):
+        self.child.setup(**kwargs)
+
+    def update(self):
+        if self.ctx.amcl_recovering or self.ctx.nav_restarting:
+            if not self.paused:
+                self.paused = True
+                self.ctx.nav2.cancel()
+            self.ctx.stop_velocity()
+            return Status.RUNNING
+        self.paused = False
+        self.child.tick_once()
+        return self.child.status
+
+    def terminate(self, new_status):
+        self.paused = False
+        self.child.terminate(new_status)
+
+
 class PoseRecoveryGuard(RosBehaviour):
     """Pause the whole mission while the central pose recovery converges.
 
@@ -2843,7 +3586,12 @@ def build_tree(ctx: MissionContext) -> py_trees.behaviour.Behaviour:
 
     mission_flow = py_trees.composites.Selector("PlanOrReplan", memory=False)
     mission_flow.add_children([initial_branch, dynamic_branch])
-    guarded_flow = PoseRecoveryGuard(ctx, mission_flow)
+    # Obstacle evasion is outermost: getting out of a cart's way matters more
+    # than restarting AMCL or finishing a pose recovery (both resume
+    # afterwards).  A frozen AMCL pauses everything below it.
+    guarded_flow = ObstacleEvasionGuard(
+        ctx, AmclWatchdogGuard(ctx, PoseRecoveryGuard(ctx, mission_flow))
+    )
 
     root = py_trees.composites.Sequence("WarehouseMission", memory=True)
     root.add_children(
