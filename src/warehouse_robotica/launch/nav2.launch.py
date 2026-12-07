@@ -6,7 +6,7 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 
 
 def _default_map():
@@ -26,13 +26,22 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument(
+                "robot_model", default_value="circular", choices=["circular", "box"],
+                description="Geometria do robo e perfil Nav2 correspondente",
+            ),
+            DeclareLaunchArgument(
                 "map",
                 default_value=_default_map(),
                 description="Map YAML (AWS warehouse maps/005 by default)",
             ),
             DeclareLaunchArgument(
                 "params_file",
-                default_value=os.path.join(pkg_share, "config", "nav2_params.yaml"),
+                default_value=PathJoinSubstitution([
+                    pkg_share, "config", PythonExpression([
+                        "'nav2_box_params.yaml' if '", LaunchConfiguration("robot_model"),
+                        "' == 'box' else 'nav2_params.yaml'",
+                    ]),
+                ]),
             ),
             DeclareLaunchArgument("use_sim_time", default_value="true"),
             DeclareLaunchArgument("autostart", default_value="true"),

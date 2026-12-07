@@ -199,7 +199,8 @@ com obstáculos ativos e `mapping_mode: false`.
 | `auto_start` | `true` | chama `/challenge04/start` sozinho |
 | `x`, `y`, `yaw` | `0`, `0`, `0` | pose inicial do robô (HOME) |
 | `map` | `maps/005/map.yaml` | mapa do Nav2 |
-| `nav2_params_file` | `config/nav2_params.yaml` | parâmetros do Nav2 |
+| `robot_model` | `circular` | `circular` ou `box`; seleciona geometria e perfil Nav2 |
+| `nav2_params_file` | conforme `robot_model` | substitui explicitamente o perfil Nav2 selecionado |
 | `challenge_config_file` | `config/challenge.yaml` | configuração do desafio |
 | `mode` | `full` | `full` = T1–T7/30 pontos; `demo` = T1–T5/21 pontos |
 | `arrival_tolerance` | `0.65` | tolerância do avaliador |
@@ -315,9 +316,13 @@ source install/setup.bash
   massa de ≈0,104 m para ≈0,068 m; o ângulo estático de tombamento na direção
   fraca sobe de ≈47° para ≈63°.
 - Odometria por encoders (`odometry_source=0`), corrigida pelo AMCL.
+- **Modelo retangular:** `robot_model:=box` seleciona
+  `warehouse_box_robot.urdf.xacro`, com chassi de 40 × 20 × 10 cm, duas rodas
+  motrizes e um apoio traseiro, além de `config/nav2_box_params.yaml`, com
+  footprint retangular nos costmaps. O modelo circular acima continua sendo
+  o padrão; os comandos de seleção e teste estão na seção 3.1.
 
 ### 4.2 Nav2 (`config/nav2_params.yaml`)
-
 - AMCL diferencial (`nav2_amcl::DifferentialMotionModel`) no mapa 005.
 - Costmaps global e local com camada de obstáculos vinda do LiDAR; os três
   obstáculos móveis do desafio são vistos pelo sensor e desviados.
