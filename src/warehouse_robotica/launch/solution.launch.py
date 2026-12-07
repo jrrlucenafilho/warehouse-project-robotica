@@ -33,7 +33,7 @@ from launch.actions import (
 )
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.actions import Node
 
@@ -106,6 +106,7 @@ def generate_launch_description():
         ),
         launch_arguments={
             "robot_name": robot_name,
+            "robot_model": LaunchConfiguration("robot_model"),
             "x": LaunchConfiguration("x"),
             "y": LaunchConfiguration("y"),
             "z": LaunchConfiguration("z"),
@@ -120,6 +121,7 @@ def generate_launch_description():
         ),
         launch_arguments={
             "map": LaunchConfiguration("map"),
+            "robot_model": LaunchConfiguration("robot_model"),
             "params_file": LaunchConfiguration("nav2_params_file"),
             "use_sim_time": sim_time,
             "autostart": "true",
@@ -184,6 +186,10 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "robot_model", default_value="circular", choices=["circular", "box"],
+                description="Geometria do robo e perfil Nav2 correspondente",
+            ),
             DeclareLaunchArgument("robot_name", default_value="student_robot"),
             DeclareLaunchArgument(
                 "mode",
@@ -219,7 +225,12 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "nav2_params_file",
-                default_value=os.path.join(pkg_share, "config", "nav2_params.yaml"),
+                default_value=PathJoinSubstitution([
+                    pkg_share, "config", PythonExpression([
+                        "'nav2_box_params.yaml' if '", LaunchConfiguration("robot_model"),
+                        "' == 'box' else 'nav2_params.yaml'",
+                    ]),
+                ]),
             ),
             # Empty overrides preserve the values selected in challenge.yaml.
             DeclareLaunchArgument("arrival_tolerance", default_value=""),
